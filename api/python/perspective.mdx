@@ -1,0 +1,533 @@
+---
+title: "perspective-python Table and View API"
+description: "Full API reference for perspective-python's Table and View classes: constructors, data loading, querying, serialization, and callbacks."
+keywords: ["perspective", "python", "api", "table", "view", "pandas", "arrow"]
+---
+
+The `perspective` Python package exposes the same `Server` → `Client` → `Table` → `View` architecture as the JavaScript library, with a synchronous API that fits naturally into Python data workflows. Tables accept `pandas.DataFrame`, `polars.DataFrame`, `pyarrow.Table`, CSV strings, and plain Python dicts. Views provide the same query semantics — group by, split by, filter, sort, expressions — and serialize to Arrow, CSV, JSON, and pandas directly.
+
+---
+
+## perspective.Server
+
+`Server` is the in-memory Perspective engine instance. It hosts all tables created by its clients and can serve those tables over WebSocket to JavaScript or other Python clients.
+
+```python
+import perspective
+
+server = perspective.Server()
+```
+
+---
+
+### `server.new_local_client()`
+
+Creates a new in-process `Client` connected to this server. All tables and views created by this client are hosted on the server and are accessible by name from remote clients.
+
+```python
+client = server.new_local_client()
+table = client.table(data, name="sales")
+```
+
+<ResponseField name="returns" type="perspective.Client">
+  A `Client` whose calls execute synchronously in the same process.
+</ResponseField>
+
+---
+
+## perspective.Client
+
+A `Client` is the primary interface for creating and opening `Table` instances. In most Python code you obtain one via `server.new_local_client()` or by connecting a WebSocket client to a remote server.
+
+---
+
+### `client.table(data, **options)`
+
+Creates a new `Table` on the server.
+
+```python
+import pandas as pd
+import perspective
+
+server = perspective.Server()
+client = server.new_local_client()
+
+# From a DataFrame
+df = pd.DataFrame({"x": [1, 2, 3], "y": ["a", "b", "c"]})
+table = client.table(df, index="x")
+
+# From a schema (empty table)
+table = client.table({"x": "integer", "y": "string"})
+
+# From a CSV string
+table = client.table("x,y\n1,a\n2,b", name="my_table")
+```
+
+<ParamField path="data" type="TableData" required>
+  The input data. See [supported data types](#supported-data-types) below.
+</ParamField>
+
+<ParamField path="index" type="str">
+  Column name to use as primary key for in-place updates and row removal.
+</ParamField>
+
+<ParamField path="limit" type="int">
+  Maximum number of rows. When exceeded, the oldest rows are overwritten. Cannot be combined with `index`.
+</ParamField>
+
+<ParamField path="name" type="str">
+  A stable name for this table, required when it should be accessible remotely via `open_table()`.
+</ParamField>
+
+<ResponseField name="returns" type="perspective.Table">
+  A `Table` instance.
+</ResponseField>
+
+---
+
+### `client.open_table(name)`
+
+Opens an existing table by name.
+
+```python
+table = client.open_table("sales")
+```
+
+<ParamField path="name" type="str" required>
+  The name passed to `client.table()`.
+</ParamField>
+
+<ResponseField name="returns" type="perspective.Table" />
+
+---
+
+### `client.get_hosted_table_names()`
+
+Returns all table names currently hosted on the connected server.
+
+```python
+names = client.get_hosted_table_names()
+# ["sales", "orders", ...]
+```
+
+<ResponseField name="returns" type="list[str]" />
+
+---
+
+## perspective.Table
+
+`Table` is Perspective's columnar data frame. Its schema is immutable after creation. Use `view()` to query data, `update()` to append or patch rows, and `delete()` to free resources.
+
+---
+
+### Constructor
+
+`perspective.Table` objects are created through a `Client`, not instantiated directly.
+
+```python
+server = perspective.Server()
+client = server.new_local_client()
+
+# From data
+table = client.table(data)
+
+# From a schema
+table = client.table({"col_a": "integer", "col_b": "string"})
+
+# With options
+table = client.table(data, index="id", name="my_table")
+```
+
+---
+
+### `table.view(**config)`
+
+Creates a new `View` on this table with the given query configuration.
+
+```python
+# All rows, all columns
+view = table.view()
+
+# Column selection
+view = table.view(columns=["Sales", "Profit"])
+
+# Grouped with aggregate
+view = table.view(
+    group_by=["Region"],
+    columns=["Sales"],
+    aggregates={"Sales": "sum"},
+)
+
+# Filtered and sorted
+view = table.view(
+    filter=[["Sales", ">", 1000]],
+    sort=[["Sales", "desc"]],
+)
+
+# With an expression column
+view = table.view(
+    expressions={"Margin": '"Profit" / "Sales"'},
+)
+```
+
+<ParamField path="group_by" type="list[str]">
+  Column names to group by (row pivot). Applied in order.
+</ParamField>
+
+<ParamField path="split_by" type="list[str]">
+  Column names to split by (column pivot).
+</ParamField>
+
+<ParamField path="columns" type="list[str]">
+  Which columns to include in the output and in what order.
+</ParamField>
+
+<ParamField path="filter" type="list[list]">
+  Filter conditions as `[column, operator, value]` triples, e.g. `[["Sales", ">", 100]]`.
+</ParamField>
+
+<ParamField path="sort" type="list[list[str]]">
+  Sort order as `[column, direction]` pairs. Valid directions: `"asc"`, `"desc"`, `"asc abs"`, `"desc abs"`, `"col asc"`, `"col desc"`.
+</ParamField>
+
+<ParamField path="expressions" type="dict[str, str]">
+  Named computed columns mapping alias → expression string.
+</ParamField>
+
+<ParamField path="aggregates" type="dict[str, str]">
+  Per-column aggregate overrides. Defaults: `"sum"` for numeric, `"count"` for all others.
+</ParamField>
+
+<ResponseField name="returns" type="perspective.View" />
+
+---
+
+### `table.update(data)`
+
+Appends or in-place-updates rows in the table. Accepts the same formats as the constructor. On indexed tables, rows whose index matches an existing row are updated; otherwise they are appended.
+
+```python
+# Append rows
+table.update([{"id": 4, "value": 99.0}])
+
+# Partial update — only updates `value` for id=1
+table.update({"id": [1], "value": [42.0]})
+
+# From a DataFrame
+table.update(new_df)
+```
+
+<ParamField path="data" type="UpdateData" required>
+  New data in any supported format (dict, list, DataFrame, Arrow, CSV string). Schema objects not accepted.
+</ParamField>
+
+---
+
+### `table.remove(keys)`
+
+Removes rows by their index column value. Requires the table to have an `index`.
+
+```python
+table.remove([1, 4, 7])
+```
+
+<ParamField path="keys" type="list" required>
+  A list of index column values identifying rows to delete.
+</ParamField>
+
+---
+
+### `table.clear()`
+
+Removes all rows, preserving the schema and registered callbacks.
+
+```python
+table.clear()
+```
+
+---
+
+### `table.replace(data)`
+
+Replaces all rows with new data conforming to the existing schema.
+
+```python
+table.replace(new_df)
+```
+
+<ParamField path="data" type="UpdateData" required>
+  Replacement data in any supported format.
+</ParamField>
+
+---
+
+### `table.schema()`
+
+Returns the table's schema as a dict mapping column names to type strings.
+
+```python
+schema = table.schema()
+# {"id": "integer", "name": "string", "score": "float"}
+```
+
+<ResponseField name="returns" type="dict[str, str]">
+  Column name → type string. Types are: `"string"`, `"integer"`, `"float"`, `"boolean"`, `"date"`, `"datetime"`.
+</ResponseField>
+
+---
+
+### `table.size()`
+
+Returns the current row count.
+
+```python
+n = table.size()  # e.g. 10000
+```
+
+<ResponseField name="returns" type="int" />
+
+---
+
+### `table.columns()`
+
+Returns the column names in natural order.
+
+```python
+cols = table.columns()  # ["id", "name", "score"]
+```
+
+<ResponseField name="returns" type="list[str]" />
+
+---
+
+### `table.on_update(callback, mode=None)`
+
+Registers a callback invoked after each update to the table.
+
+```python
+def on_update(port_id, delta):
+    print(f"Updated on port {port_id}")
+    if delta:
+        # delta is a bytes object containing an Apache Arrow table
+        import pyarrow as pa
+        reader = pa.ipc.open_stream(delta)
+        batch = reader.read_next_batch()
+
+view.on_update(on_update, mode="row")
+```
+
+<ParamField path="callback" type="callable" required>
+  A function accepting `(port_id: int, delta: Optional[bytes])`. When `mode="row"`, `delta` contains the changed rows as Apache Arrow bytes.
+</ParamField>
+
+<ParamField path="mode" type='None | "row"' default="None">
+  When `"row"`, the callback receives an Apache Arrow delta of the changed rows.
+</ParamField>
+
+<ResponseField name="returns" type="int">
+  A callback ID for use with `remove_update()`.
+</ResponseField>
+
+---
+
+### `table.remove_update(callback_id)`
+
+Unregisters a previously registered callback.
+
+```python
+cid = view.on_update(my_callback)
+view.remove_update(cid)
+```
+
+<ParamField path="callback_id" type="int" required>
+  The ID returned by `on_update()`.
+</ParamField>
+
+---
+
+### `table.delete()`
+
+Frees all server-side resources for this table. Must be called after deleting all derived views.
+
+```python
+view.delete()
+table.delete()
+```
+
+---
+
+## perspective.View
+
+`View` is Perspective's query and serialization interface. Create one via `table.view()`. Views are live — they update as the parent table changes.
+
+---
+
+### `view.to_json()`
+
+Serializes the view to a list of dicts (row-oriented JSON).
+
+```python
+rows = view.to_json()
+# [{"Region": "East", "Sales": 12345}, ...]
+```
+
+<ResponseField name="returns" type="list[dict]" />
+
+---
+
+### `view.to_columns()`
+
+Serializes the view to a dict of lists (column-oriented JSON).
+
+```python
+cols = view.to_columns()
+# {"Region": ["East", "West"], "Sales": [12345, 9876]}
+```
+
+<ResponseField name="returns" type="dict[str, list]" />
+
+---
+
+### `view.to_arrow()`
+
+Serializes the view to Apache Arrow IPC format as a `bytes` object.
+
+```python
+arrow_bytes = view.to_arrow()
+
+import pyarrow as pa
+table = pa.ipc.open_stream(arrow_bytes).read_all()
+```
+
+<ResponseField name="returns" type="bytes">
+  Apache Arrow IPC binary data.
+</ResponseField>
+
+---
+
+### `view.to_csv()`
+
+Serializes the view to a CSV string.
+
+```python
+csv_str = view.to_csv()
+```
+
+<ResponseField name="returns" type="str" />
+
+---
+
+### `view.to_df()`
+
+Serializes the view to a `pandas.DataFrame`.
+
+```python
+df = view.to_df()
+```
+
+<ResponseField name="returns" type="pandas.DataFrame" />
+
+---
+
+### `view.schema()`
+
+Returns the output schema of the view.
+
+```python
+schema = view.schema()
+```
+
+<ResponseField name="returns" type="dict[str, str]">
+  Column name → type string for the view's output columns (may differ from the table schema after aggregation).
+</ResponseField>
+
+---
+
+### `view.dimensions()`
+
+Returns row and column counts for the view and its underlying table.
+
+```python
+dims = view.dimensions()
+# {
+#   "num_view_rows": 500,
+#   "num_view_columns": 4,
+#   "num_table_rows": 10000,
+#   "num_table_columns": 12
+# }
+```
+
+<ResponseField name="returns" type="dict">
+  <Expandable title="fields">
+    <ResponseField name="num_view_rows" type="int">Rows in this view (includes group-by header rows).</ResponseField>
+    <ResponseField name="num_view_columns" type="int">Columns in this view.</ResponseField>
+    <ResponseField name="num_table_rows" type="int">Rows in the underlying table.</ResponseField>
+    <ResponseField name="num_table_columns" type="int">Columns in the underlying table.</ResponseField>
+  </Expandable>
+</ResponseField>
+
+---
+
+### `view.on_update(callback, mode=None)`
+
+Registers a callback that fires after each table update is reflected in this view.
+
+```python
+def my_callback(port_id, delta):
+    print("View updated, port:", port_id)
+
+cid = view.on_update(my_callback, mode="row")
+```
+
+<ParamField path="callback" type="callable" required>
+  A function accepting `(port_id: int, delta: Optional[bytes])`.
+</ParamField>
+
+<ParamField path="mode" type='None | "row"' default="None">
+  When `"row"`, `delta` is Apache Arrow bytes of the changed rows.
+</ParamField>
+
+<ResponseField name="returns" type="int">
+  Callback ID.
+</ResponseField>
+
+---
+
+### `view.delete()`
+
+Frees all resources for this view.
+
+```python
+view.delete()
+```
+
+---
+
+## Supported data types
+
+### Input formats for `client.table()` and `table.update()`
+
+| Format | Python type | Notes |
+|--------|------------|-------|
+| Column-oriented dict | `dict[str, list]` | Key = column name, value = list of values |
+| Row-oriented list | `list[dict]` | Each dict is one row |
+| pandas DataFrame | `pandas.DataFrame` | Converted via `pyarrow.Table.from_pandas` |
+| polars DataFrame | `polars.DataFrame` | Converted via Arrow |
+| Apache Arrow | `bytes` or `pyarrow.Table` | Most efficient; no type coercion |
+| CSV string | `str` | Types inferred by Arrow's CSV parser |
+| Schema | `dict[str, str]` | Creates empty table; values are type strings |
+
+### Column type strings
+
+| Type | Description |
+|------|-------------|
+| `"string"` | UTF-8 string (stored as dictionary) |
+| `"integer"` | Signed 32-bit integer |
+| `"float"` | 64-bit float |
+| `"boolean"` | `True` / `False` |
+| `"date"` | Timezone-agnostic calendar date |
+| `"datetime"` | UTC millisecond-precision timestamp |
+
+<Note>
+  Python `datetime.date` and `datetime.datetime` objects are serialized to strings before parsing. Naive `datetime` objects are treated as UTC. Timezone-aware `datetime` objects have their offset converted to UTC before storage.
+</Note>

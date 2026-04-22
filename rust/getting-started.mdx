@@ -1,0 +1,331 @@
+---
+title: "Get started with Perspective in Rust"
+description: "Add the perspective crate, initialize a Server and Client, load data into a Table, create Views, and perform reactive joins in async Rust."
+keywords: ["rust", "perspective", "async", "table", "view", "join", "arrow", "cargo"]
+---
+
+The `perspective` crate exposes Perspective's full data engine — `Server`, `Client`, `Table`, and `View` — as an async Rust API built on `tokio`. All operations are `async` and return `ClientResult<T>`. The crate wraps the same C++ engine used by the Python and JavaScript libraries, so it requires a C++ toolchain and `cmake` on your `PATH` at build time.
+
+## Installation
+
+Add the crate to your project with `cargo`:
+
+```bash
+cargo add perspective
+```
+
+Your `Cargo.toml` will gain a dependency entry like:
+
+```toml
+[dependencies]
+perspective = "*"
+```
+
+## Initialize a server and client
+
+A `Server` is an in-process Perspective engine. `new_local_client()` creates a `Client` that communicates with it directly in memory — no network transport is needed for single-process use.
+
+```rust
+use perspective::server::Server;
+
+let server = Server::new(None);
+let client = server.new_local_client();
+```
+
+`Server::new` accepts an optional `on_poll_request` callback. Pass `None` for the default (auto-poll) behavior. Call `server.new_local_client()` as many times as you need — each call produces an independent `Client` sharing the same server state.
+
+## Load data into a table
+
+### From an Arrow file
+
+Apache Arrow IPC is the most efficient input format. Read the file bytes and wrap them in `UpdateData::Arrow`:
+
+```rust
+use std::fs::File;
+use std::io::Read;
+use perspective::client::{TableData, TableInitOptions, UpdateData};
+
+let mut file = File::open("superstore.arrow")?;
+let mut feather = Vec::with_capacity(file.metadata()?.len() as usize);
+file.read_to_end(&mut feather)?;
+
+let data = UpdateData::Arrow(feather.into());
+let mut options = TableInitOptions::default();
+options.set_name("my_data_source");
+
+let table = client.table(data.into(), options).await?;
+```
+
+### From JSON rows
+
+Pass a JSON array of row objects as a `String`:
+
+```rust
+use perspective::client::{TableData, TableInitOptions, UpdateData};
+
+let json = r#"[{"id":1,"name":"Alice"},{"id":2,"name":"Bob"}]"#;
+let data = TableData::Update(UpdateData::JsonRows(json.into()));
+let table = client.table(data, TableInitOptions::default()).await?;
+```
+
+### From CSV
+
+Pass a CSV string directly:
+
+```rust
+use perspective::client::{TableData, TableInitOptions, UpdateData};
+
+let csv = "id,name\n1,Alice\n2,Bob\n";
+let data = TableData::Update(UpdateData::Csv(csv.into()));
+let table = client.table(data, TableInitOptions::default()).await?;
+```
+
+## Table initialization options
+
+`TableInitOptions` controls how the table is created. All fields are optional:
+
+```rust
+use perspective::client::TableInitOptions;
+
+let options = TableInitOptions {
+    // Column to use as the index key. Updates matching this key replace rows.
+    index: Some("id".into()),
+    // Maximum number of rows the table will hold. Oldest rows are evicted first.
+    limit: Some(10_000),
+    // A stable name for the table, used by joins and open_table().
+    name: Some("orders".into()),
+    ..TableInitOptions::default()
+};
+```
+
+`index` and `limit` are mutually exclusive — setting both will return an error.
+
+## Create a view and query data
+
+A `View` is a live, queryable projection of a `Table`. Pass `None` to get all columns and rows with no aggregation:
+
+```rust
+let view = table.view(None).await?;
+```
+
+To apply filtering, grouping, sorting, or expressions, pass a `ViewConfigUpdate`:
+
+```rust
+use perspective::client::config::ViewConfigUpdate;
+
+let view = table
+    .view(Some(ViewConfigUpdate {
+        group_by: Some(vec!["Region".into()]),
+        columns: Some(vec![Some("Sales".into()), Some("Profit".into())]),
+        ..ViewConfigUpdate::default()
+    }))
+    .await?;
+```
+
+### Serialize view output
+
+Export the view as Apache Arrow bytes or as a JSON string:
+
+```rust
+use perspective::client::ViewWindow;
+
+// Apache Arrow IPC bytes
+let arrow_bytes: Vec<u8> = view.to_arrow(ViewWindow::default()).await?;
+
+// JSON string (row-oriented)
+let json: String = view.to_json(ViewWindow::default()).await?;
+```
+
+Pass a `ViewWindow` to limit the rows and columns returned. The default window returns all data.
+
+## Reactive joins
+
+`Client::join` creates a read-only `Table` that is the result of joining two source tables on a shared key column. The join is **reactive**: whenever either source table is updated, the join recomputes automatically and any `View` derived from the joined table updates accordingly.
+
+```rust
+use perspective::client::{JoinOptions, TableData, TableInitOptions, UpdateData};
+
+let orders = client.table(
+    TableData::Update(UpdateData::JsonRows(
+        r#"[{"id":1,"product_id":101,"qty":5},{"id":2,"product_id":102,"qty":3}]"#.into(),
+    )),
+    TableInitOptions::default(),
+).await?;
+
+let products = client.table(
+    TableData::Update(UpdateData::JsonRows(
+        r#"[{"product_id":101,"name":"Widget"},{"product_id":102,"name":"Gadget"}]"#.into(),
+    )),
+    TableInitOptions::default(),
+).await?;
+
+let joined = client.join(
+    (&orders).into(),
+    (&products).into(),
+    "product_id",
+    JoinOptions::default(),
+).await?;
+
+let view = joined.view(None).await?;
+let json = view.to_json(ViewWindow::default()).await?;
+```
+
+You can also reference tables by name string instead of by `Table` handle:
+
+```rust
+let joined = client.join(
+    "orders".into(),
+    "products".into(),
+    "product_id",
+    JoinOptions::default(),
+).await?;
+```
+
+### Join options
+
+Use `JoinOptions` to configure the join type, the resulting table's name, or a different key column on the right table:
+
+```rust
+use perspective::client::JoinOptions;
+use perspective::proto::JoinType;
+
+let options = JoinOptions {
+    // Inner (default), Left, or Outer
+    join_type: Some(JoinType::Left),
+    // Name for the resulting joined table
+    name: Some("orders_with_products".into()),
+    // Use a different key column name in the right table
+    right_on: None,
+};
+
+let joined = client.join(
+    (&orders).into(),
+    (&products).into(),
+    "product_id",
+    options,
+).await?;
+```
+
+**Join types:**
+
+| `join_type`   | Left-only rows | Right-only rows |
+| ------------- | -------------- | --------------- |
+| `Inner` (default) | excluded   | excluded        |
+| `Left`        | included       | excluded        |
+| `Outer`       | included       | included        |
+
+Joined tables are **read-only**. Calling `update()`, `remove()`, or `replace()` on a joined table returns an error. Data changes only by updating the source tables. A source table cannot be deleted while a joined table depends on it — delete the joined table first.
+
+## Clean up resources
+
+Views and Tables hold server-side resources. Always delete them explicitly in reverse dependency order (views first, then tables):
+
+```rust
+// Delete the view before the table
+view.delete().await?;
+table.delete(perspective::client::DeleteOptions::default()).await?;
+```
+
+For joined tables, delete the joined table before deleting the source tables:
+
+```rust
+view.delete().await?;
+joined.delete(perspective::client::DeleteOptions::default()).await?;
+orders.delete(perspective::client::DeleteOptions::default()).await?;
+products.delete(perspective::client::DeleteOptions::default()).await?;
+```
+
+## Full working example
+
+The following example combines all steps: initialize a server, load Arrow data, create a view, perform a join, serialize results, and clean up.
+
+```rust
+use std::fs::File;
+use std::io::Read;
+
+use perspective::client::{
+    DeleteOptions, JoinOptions, TableData, TableInitOptions, UpdateData, ViewWindow,
+};
+use perspective::client::config::ViewConfigUpdate;
+use perspective::server::Server;
+
+type AppError = Box<dyn std::error::Error + Send + Sync>;
+
+#[tokio::main]
+async fn main() -> Result<(), AppError> {
+    // 1. Initialize server and client
+    let server = Server::new(None);
+    let client = server.new_local_client();
+
+    // 2. Load Arrow data from disk
+    let mut file = File::open("superstore.arrow")?;
+    let mut feather = Vec::with_capacity(file.metadata()?.len() as usize);
+    file.read_to_end(&mut feather)?;
+
+    let mut opts = TableInitOptions::default();
+    opts.set_name("superstore");
+    let table = client
+        .table(UpdateData::Arrow(feather.into()).into(), opts)
+        .await?;
+
+    // 3. Create a grouped view and export to Arrow
+    let view = table
+        .view(Some(ViewConfigUpdate {
+            group_by: Some(vec!["Region".into()]),
+            columns: Some(vec![Some("Sales".into())]),
+            ..ViewConfigUpdate::default()
+        }))
+        .await?;
+
+    let arrow_bytes = view.to_arrow(ViewWindow::default()).await?;
+    println!("Arrow bytes: {}", arrow_bytes.len());
+
+    // 4. Reactive join
+    let orders = client
+        .table(
+            TableData::Update(UpdateData::JsonRows(
+                r#"[{"id":1,"product_id":101,"qty":5}]"#.into(),
+            )),
+            TableInitOptions::default(),
+        )
+        .await?;
+
+    let products = client
+        .table(
+            TableData::Update(UpdateData::JsonRows(
+                r#"[{"product_id":101,"name":"Widget"}]"#.into(),
+            )),
+            TableInitOptions::default(),
+        )
+        .await?;
+
+    let joined = client
+        .join(
+            (&orders).into(),
+            (&products).into(),
+            "product_id",
+            JoinOptions::default(),
+        )
+        .await?;
+
+    let joined_view = joined.view(None).await?;
+    let json = joined_view.to_json(ViewWindow::default()).await?;
+    println!("Joined result: {json}");
+
+    // 5. Clean up in reverse dependency order
+    joined_view.delete().await?;
+    joined.delete(DeleteOptions::default()).await?;
+    orders.delete(DeleteOptions::default()).await?;
+    products.delete(DeleteOptions::default()).await?;
+    view.delete().await?;
+    table.delete(DeleteOptions::default()).await?;
+
+    Ok(())
+}
+```
+
+## Next steps
+
+- [Rust API reference](/api/rust/overview) — full rustdoc for all public types
+- [Reactive joins](/concepts/joins) — conceptual details on join semantics and reactivity
+- [Data architecture](/concepts/architecture) — client-only, client/server, and server-only modes

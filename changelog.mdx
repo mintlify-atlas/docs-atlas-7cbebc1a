@@ -1,0 +1,186 @@
+---
+title: "Perspective changelog and release history"
+description: "Release notes for Perspective, including new features, bug fixes, and breaking changes across versions. Covers recent major and minor releases."
+keywords: ["changelog", "release notes", "perspective", "versions", "breaking changes"]
+---
+
+Perspective follows semantic versioning and publishes release notes for every version. The entries below cover the most recent releases; expand any version to see its full set of changes. For the complete history going back to v1.x and earlier, see the [CHANGELOG on GitHub](https://github.com/perspective-dev/perspective/blob/master/CHANGELOG.md) and the [GitHub Releases page](https://github.com/perspective-dev/perspective/releases).
+
+<AccordionGroup>
+  <Accordion title="v4.4.1 — 14 April 2026">
+    [Full diff v4.4.0 → v4.4.1](https://github.com/finos/perspective/compare/v4.4.0...v4.4.1)
+
+    **Added**
+    - `LabelBar` datagrid mode ([#3156](https://github.com/finos/perspective/pull/3156))
+
+    **Internal**
+    - Remove `docusaurus` ([#3155](https://github.com/finos/perspective/pull/3155))
+  </Accordion>
+
+  <Accordion title="v4.4.0 — 2 April 2026">
+    [Full diff v4.3.0 → v4.4.0](https://github.com/finos/perspective/compare/v4.3.0...v4.4.0)
+
+    <Warning>
+      **Breaking changes**
+      - Theme support has been redesigned ([#3146](https://github.com/finos/perspective/pull/3146)). Existing custom themes may require updates.
+      - A new `presize` API has been added to `<perspective-viewer>` ([#3144](https://github.com/finos/perspective/pull/3144)).
+    </Warning>
+
+    **Added**
+    - `Client::join` API — reactive joins between two source tables ([#3143](https://github.com/finos/perspective/pull/3143))
+    - Performance optimization for `perspective-server` ([#3141](https://github.com/finos/perspective/pull/3141))
+    - Arrow IPC in Virtual Server API ([#3139](https://github.com/finos/perspective/pull/3139))
+    - `ViewGetMinMaxReq` API for Virtual Servers ([#3140](https://github.com/finos/perspective/pull/3140))
+
+    **Fixed**
+    - SQL model fixes ([#3151](https://github.com/finos/perspective/pull/3151))
+    - Workspace theme fixes ([#3150](https://github.com/finos/perspective/pull/3150))
+
+    **Internal**
+    - Refactor `<perspective-viewer>` and add tests ([#3138](https://github.com/finos/perspective/pull/3138))
+  </Accordion>
+
+  <Accordion title="v4.3.0 — 10 March 2026">
+    [Full diff v4.2.0 → v4.3.0](https://github.com/finos/perspective/compare/v4.2.0...v4.3.0)
+
+    <Warning>
+      **Breaking changes**
+      - `removeConfigs` added to `perspective-select` for explicit filter removal ([#3133](https://github.com/finos/perspective/pull/3133))
+      - Added `group_rollup_mode` ([#3132](https://github.com/finos/perspective/pull/3132))
+    </Warning>
+
+    **Added**
+    - `polars` Virtual Server ([#3125](https://github.com/finos/perspective/pull/3125))
+    - `split_by` support for rollups in generic SQL ([#3127](https://github.com/finos/perspective/pull/3127))
+    - `group_rollup_mode` Virtual Server support with `total` variant ([#3135](https://github.com/finos/perspective/pull/3135))
+
+    **Fixed**
+    - Datagrid scroll position shift when sorting ([#3136](https://github.com/finos/perspective/pull/3136))
+    - View conflation test timeout ([#3126](https://github.com/finos/perspective/pull/3126))
+
+    **Internal**
+    - Virtual server docs added ([#3124](https://github.com/finos/perspective/pull/3124))
+    - Relax React version requirement ([#3131](https://github.com/finos/perspective/pull/3131))
+    - Move to Windows 2025 CI ([#3123](https://github.com/finos/perspective/pull/3123))
+  </Accordion>
+
+  <Accordion title="v4.2.0 — 14 February 2026">
+    [Full diff v4.1.1 → v4.2.0](https://github.com/finos/perspective/compare/v4.1.1...v4.2.0)
+
+    <Warning>
+      **Breaking changes**
+      - Toolchain upgrade ([#3118](https://github.com/finos/perspective/pull/3118))
+    </Warning>
+
+    **Added**
+    - Clickhouse Virtual Server ([#3119](https://github.com/finos/perspective/pull/3119))
+
+    **Fixed**
+    - `null` equality bug ([#3115](https://github.com/finos/perspective/pull/3115))
+
+    **Internal**
+    - Fix compatibility with recent crates ([#3122](https://github.com/finos/perspective/pull/3122))
+    - Better TypeScript types for `viewer-datagrid` ([#3116](https://github.com/finos/perspective/pull/3116))
+  </Accordion>
+
+  <Accordion title="v4.1.1 — 2 February 2026">
+    [Full diff v4.1.0 → v4.1.1](https://github.com/finos/perspective/compare/v4.1.0...v4.1.1)
+
+    **Fixed**
+    - Virtual server error handling ([#3114](https://github.com/finos/perspective/pull/3114))
+    - `perspective-workspace` context submenu for tables ([#3113](https://github.com/finos/perspective/pull/3113))
+  </Accordion>
+
+  <Accordion title="v4.1.0 — 27 January 2026">
+    [Full diff v4.0.1 → v4.1.0](https://github.com/finos/perspective/compare/v4.0.1...v4.1.0)
+
+    <Warning>
+      **Breaking changes**
+      - `table` field added to `ViewerConfig` ([#3107](https://github.com/finos/perspective/pull/3107))
+    </Warning>
+
+    **Added**
+    - DuckDB Virtual Server ([#3062](https://github.com/finos/perspective/pull/3062))
+    - `<PerspectiveWorkspace>` React component ([#3109](https://github.com/finos/perspective/pull/3109))
+
+    **Fixed**
+    - `client.table(view)` support in Python ([#3112](https://github.com/finos/perspective/pull/3112))
+    - Arrow decimal type conversion to float instead of integer ([#3099](https://github.com/finos/perspective/pull/3099))
+    - Viewport scroll regression in datagrid ([#3098](https://github.com/finos/perspective/pull/3098))
+
+    **Internal**
+    - Fix Windows Python builds ([#3110](https://github.com/finos/perspective/pull/3110))
+    - Convert `viewer-datagrid` to TypeScript ([#3108](https://github.com/finos/perspective/pull/3108))
+  </Accordion>
+
+  <Accordion title="v4.0.1 — 15 December 2025">
+    [Full diff v4.0.0 → v4.0.1](https://github.com/finos/perspective/compare/v4.0.0...v4.0.1)
+
+    **Added**
+    - Build arm64/aarch64 Linux wheels ([#3092](https://github.com/finos/perspective/pull/3092))
+
+    **Fixed**
+    - "Export to HTML" feature in `@perspective-dev/viewer` ([#3095](https://github.com/finos/perspective/pull/3095))
+    - Support a wider array of integers ([#3084](https://github.com/finos/perspective/pull/3084))
+    - `datetime` filters against numeric parameters ([#3081](https://github.com/finos/perspective/pull/3081))
+    - Workspace special casing issue ([#3066](https://github.com/finos/perspective/pull/3066))
+  </Accordion>
+
+  <Accordion title="v4.0.0 — 28 October 2025">
+    [Full diff v3.8.0 → v4.0.0](https://github.com/finos/perspective/compare/v3.8.0...v4.0.0)
+
+    <Warning>
+      **Breaking changes**
+      - Perspective has moved to the OpenJS Foundation ([#3073](https://github.com/finos/perspective/pull/3073)). Package scopes and repository references have been updated.
+    </Warning>
+
+    **Fixed**
+    - `View::expand`, `View::collapse` unlocked server section ([#3074](https://github.com/finos/perspective/pull/3074))
+    - Concurrent update/view creation segfault ([#3068](https://github.com/finos/perspective/pull/3068))
+    - Plugins which inherit from `perspective-viewer-datagrid` ([#3064](https://github.com/finos/perspective/pull/3064))
+    - JupyterLab renderers ([#3059](https://github.com/finos/perspective/pull/3059))
+    - `aggregates` field in `View::get_config` ([#3053](https://github.com/finos/perspective/pull/3053))
+  </Accordion>
+
+  <Accordion title="v3.8.0 — 2 September 2025">
+    [Full diff v3.7.4 → v3.8.0](https://github.com/finos/perspective/compare/v3.7.4...v3.8.0)
+
+    <Warning>
+      **Breaking changes**
+      - Better `features` support ([#3049](https://github.com/finos/perspective/pull/3049))
+      - Column paths now update when the column set changes in `perspective-viewer-datagrid` ([#3047](https://github.com/finos/perspective/pull/3047))
+    </Warning>
+
+    **Fixed**
+    - Concurrent `HTMLPerspectiveViewerElement::load` error ([#3045](https://github.com/finos/perspective/pull/3045))
+    - `null` handling for cast ExprTK functions ([#3040](https://github.com/finos/perspective/pull/3040))
+
+    **Internal**
+    - C++ source moved to `perspective-server` crate ([#3038](https://github.com/finos/perspective/pull/3038))
+    - API docs for `perspective-react` added ([#3037](https://github.com/finos/perspective/pull/3037))
+  </Accordion>
+
+  <Accordion title="v3.7.0 — 30 June 2025">
+    [Full diff v3.6.1 → v3.7.0](https://github.com/finos/perspective/compare/v3.6.1...v3.7.0)
+
+    <Warning>
+      **Breaking changes**
+      - New error UX ([#3003](https://github.com/finos/perspective/pull/3003))
+      - New conflation model ([#2991](https://github.com/finos/perspective/pull/2991))
+      - `@perspective-dev/react` package introduced ([#2893](https://github.com/perspective-dev/perspective/pull/2893))
+    </Warning>
+
+    **Added**
+    - `max by` and `min by` aggregates ([#2998](https://github.com/finos/perspective/pull/2998))
+    - Datagrid `abs` sorting on header click ([#3014](https://github.com/finos/perspective/pull/3014))
+    - Native HTML attributes for `perspective-react` ([#3010](https://github.com/finos/perspective/pull/3010))
+
+    **Fixed**
+    - `max_by`, `min_by`, `max`, `min` aggregates with empty filter sets ([#3016](https://github.com/finos/perspective/pull/3016))
+    - `to_arrow` thread safety ([#3006](https://github.com/finos/perspective/pull/3006))
+    - `perspective_viewer::restore` calls blurring ([#3005](https://github.com/finos/perspective/pull/3005))
+    - `ProxySession` message routing bug with Jupyter widget ([#2989](https://github.com/finos/perspective/pull/2989))
+  </Accordion>
+</AccordionGroup>
+
+For older releases (v3.6.x and earlier, v2.x, v1.x), see the [full CHANGELOG on GitHub](https://github.com/perspective-dev/perspective/blob/master/CHANGELOG.md).

@@ -1,0 +1,100 @@
+---
+title: "Virtual servers: query external databases from Perspective"
+description: "Virtual servers let Perspective query DuckDB, ClickHouse, or any custom data source without loading data into its built-in engine."
+keywords: ["virtual server", "DuckDB", "ClickHouse", "Polars", "external database", "WASM", "custom data source"]
+---
+
+A virtual server allows Perspective to query an external data source — such as DuckDB, ClickHouse, or any custom backend — without loading the entire dataset into Perspective's built-in in-memory engine. Instead, Perspective translates its query operations (group by, sort, filter, expressions, and so on) into queries the external system can execute natively, and transfers only the data required for the current view. The result is that `<perspective-viewer>` behaves identically to its built-in mode — users can pivot, sort, and filter interactively — but the actual computation happens in a database purpose-built for it.
+
+## How it works
+
+A virtual server implements a handler interface that Perspective calls whenever the viewer needs data. The handler receives Perspective's `View` configuration, translates it into the external system's query language (usually SQL), executes the query, and returns the results as columnar data. Because the handler speaks the standard Perspective client protocol, it can run anywhere a client can — in-process, in a WebWorker, or on a remote server.
+
+```
+┌──────────────────────────────────────────────────┐
+│  <perspective-viewer>                            │
+└──┬───────────────────────────────────────────────┘
+   │   ┌──────────────────────────────────────────────────┐
+   └──►│  Perspective Virtual Server Handler              │
+       └──┬───────────────────────────────────────────────┘
+          │   ┌──────────────────────────────────────────────────┐
+          └──►│  External DB (DuckDB, ClickHouse, …)             │
+              └──────────────────────────────────────────────────┘
+```
+
+The handler advertises its capabilities via a **features** object. The viewer adapts its UI accordingly: controls for unsupported operations (e.g. expressions) are hidden or disabled automatically.
+
+## Features declaration
+
+The `get_features()` / `getFeatures()` method returns an object that tells Perspective which operations the virtual server supports.
+
+<ParamField path="group_by" type="boolean">
+  Whether group-by aggregation is supported. If `false`, the row-grouping controls are hidden in the viewer UI.
+</ParamField>
+
+<ParamField path="split_by" type="boolean">
+  Whether split-by (column pivoting) is supported.
+</ParamField>
+
+<ParamField path="sort" type="boolean">
+  Whether sorting is supported.
+</ParamField>
+
+<ParamField path="expressions" type="boolean">
+  Whether computed expression columns are supported.
+</ParamField>
+
+<ParamField path="filter_ops" type="object">
+  A map from column type to the list of filter operators the backend supports. For example, `{ "string": ["==", "contains"], "integer": ["==", "!=", ">", "<"] }`.
+</ParamField>
+
+<ParamField path="aggregates" type="object">
+  A map from column type to the list of aggregate functions the backend supports. For example, `{ "float": ["sum", "avg", "min", "max"] }`.
+</ParamField>
+
+<ParamField path="on_update" type="boolean">
+  Whether the backend supports `on_update` callbacks (push-based update notifications). If `false`, the viewer will not subscribe to live updates.
+</ParamField>
+
+## Built-in implementations
+
+Perspective ships with ready-to-use virtual server implementations for three backends.
+
+### DuckDB
+
+Query DuckDB databases in the browser via WebAssembly or server-side from Python. The browser variant uses `@duckdb/duckdb-wasm` and runs entirely client-side — no server required.
+
+- [JavaScript: DuckDB virtual server](/javascript/virtual-servers)
+- [Python: DuckDB virtual server](/python/virtual-servers)
+
+### ClickHouse
+
+Query a ClickHouse server from a browser or Python application. Perspective sends SQL to ClickHouse and receives columnar results.
+
+- [JavaScript: ClickHouse virtual server](/javascript/virtual-servers)
+- [Python: ClickHouse virtual server](/python/virtual-servers)
+
+### Polars (Python)
+
+Query a Polars `DataFrame` from Python via Perspective's virtual server interface, keeping large DataFrames outside Perspective's engine.
+
+## Custom virtual servers
+
+You can implement your own virtual server to connect Perspective to any data source — a REST API, a proprietary database driver, or a custom in-process computation. The handler interface is small and well-defined: implement `get_features()` to advertise capabilities and a query handler method that translates `ViewConfig` into your data source's native query format.
+
+- [JavaScript: implementing a custom virtual server](/javascript/virtual-servers)
+- [Python: implementing a custom virtual server](/python/virtual-servers)
+
+## Use cases
+
+<Note>
+  Virtual servers are the right choice when your data already lives in a purpose-built query engine. They avoid the cost and complexity of duplicating data into Perspective's engine while preserving the full interactive `<perspective-viewer>` experience.
+</Note>
+
+| Scenario | Why virtual servers help |
+|---|---|
+| Dataset is too large for browser or process memory | Only the current view's data is transferred |
+| Data already lives in DuckDB, ClickHouse, or Polars | No data duplication; queries run natively |
+| You want native query optimizations (indexes, columnar scans) | The external engine handles query planning |
+| WASM build of the database is available in the browser | Full in-browser query engine, no server needed (e.g. DuckDB WASM) |
+| Avoiding ETL into Perspective's format | Virtual server bridges Perspective's UI to any source |

@@ -1,0 +1,223 @@
+---
+title: "JavaScript virtual servers for DuckDB and ClickHouse"
+description: "Use Perspective's JavaScript virtual server API to query DuckDB WASM in-browser or ClickHouse remotely without loading data into Perspective."
+keywords: ["virtual server", "duckdb", "clickhouse", "wasm", "perspective", "custom", "VirtualServerHandler"]
+---
+
+Perspective's virtual server feature lets `<perspective-viewer>` query external data sources directly — without loading data into Perspective's built-in WebAssembly engine. Instead of downloading and re-indexing your data, Perspective translates view configurations (group-by, sort, filter, expressions) into queries that run natively inside the external database. This is especially useful for datasets too large to load into the browser, or when you want to reuse an existing DuckDB or ClickHouse instance as the query layer.
+
+Perspective ships with built-in virtual server implementations for DuckDB and ClickHouse, and exposes a `VirtualServerHandler` interface for connecting to any custom data source.
+
+## DuckDB (in-browser WASM)
+
+The DuckDB virtual server uses [`@duckdb/duckdb-wasm`](https://github.com/duckdb/duckdb-wasm) to run DuckDB entirely in the browser. You initialize DuckDB, load or register your tables, then connect it to Perspective with `perspective.DuckDBHandler()`.
+
+### Installation
+
+<CodeGroup>
+
+```bash npm
+npm install @perspective-dev/client @perspective-dev/viewer @duckdb/duckdb-wasm
+```
+
+```bash yarn
+yarn add @perspective-dev/client @perspective-dev/viewer @duckdb/duckdb-wasm
+```
+
+```bash pnpm
+pnpm add @perspective-dev/client @perspective-dev/viewer @duckdb/duckdb-wasm
+```
+
+</CodeGroup>
+
+### Usage
+
+```javascript
+import perspective from "@perspective-dev/client";
+import "@perspective-dev/viewer";
+import "@perspective-dev/viewer-datagrid";
+import * as duckdb from "@duckdb/duckdb-wasm";
+
+// 1. Initialize DuckDB-WASM
+const DUCKDB_BUNDLES = duckdb.getJsDelivrBundles();
+const bundle = await duckdb.selectBundle(DUCKDB_BUNDLES);
+const worker = await duckdb.createWorker(bundle.mainWorker);
+const logger = new duckdb.ConsoleLogger();
+const db = new duckdb.AsyncDuckDB(logger, worker);
+await db.instantiate(bundle.mainModule);
+
+// 2. Load data into DuckDB
+const conn = await db.connect();
+await conn.query(
+    `CREATE TABLE sales AS SELECT * FROM read_parquet('data.parquet')`
+);
+
+// 3. Create a Perspective virtual server backed by DuckDB
+const handler = perspective.DuckDBHandler(db);
+const messageHandler = perspective.createMessageHandler(handler);
+
+// 4. Connect a viewer
+const client = await perspective.worker(messageHandler);
+const table = await client.open_table("sales");
+document.getElementById("viewer").load(table);
+```
+
+Queries run inside DuckDB-WASM. Perspective receives only the result rows needed to render the current view, so the full dataset never leaves DuckDB's memory.
+
+<Note>
+DuckDB-WASM requires SharedArrayBuffer, which in turn requires your page to be served with `Cross-Origin-Opener-Policy: same-origin` and `Cross-Origin-Embedder-Policy: require-corp` response headers.
+</Note>
+
+## ClickHouse (browser or Node.js)
+
+The ClickHouse virtual server uses the official [`@clickhouse/client-web`](https://github.com/ClickHouse/clickhouse-js) package to query a ClickHouse server from the browser, or `@clickhouse/client` from Node.js.
+
+### Installation
+
+<CodeGroup>
+
+```bash npm
+npm install @perspective-dev/client @perspective-dev/viewer @clickhouse/client-web
+```
+
+```bash yarn
+yarn add @perspective-dev/client @perspective-dev/viewer @clickhouse/client-web
+```
+
+```bash pnpm
+pnpm add @perspective-dev/client @perspective-dev/viewer @clickhouse/client-web
+```
+
+</CodeGroup>
+
+### Usage
+
+```javascript
+import perspective from "@perspective-dev/client";
+import "@perspective-dev/viewer";
+import "@perspective-dev/viewer-datagrid";
+import { createClient } from "@clickhouse/client-web";
+
+// 1. Connect to ClickHouse
+const clickhouseClient = createClient({
+    url: "http://localhost:8123",
+    database: "default",
+});
+
+// 2. Create a Perspective virtual server backed by ClickHouse
+const handler = perspective.ClickhouseHandler(clickhouseClient);
+const messageHandler = perspective.createMessageHandler(handler);
+
+// 3. Connect a viewer
+const client = await perspective.worker(messageHandler);
+const table = await client.open_table("my_table");
+document.getElementById("viewer").load(table);
+```
+
+<Warning>
+When querying ClickHouse from a browser, you must configure ClickHouse's HTTP interface to allow cross-origin requests from your application's origin. See the [ClickHouse HTTP interface documentation](https://clickhouse.com/docs/en/interfaces/http) for CORS configuration.
+</Warning>
+
+## Custom virtual server
+
+You can connect Perspective to any data source by implementing the `VirtualServerHandler` interface and passing it to `perspective.createMessageHandler()`. The handler translates Perspective's view configurations into queries against your data source.
+
+### Implementation
+
+```typescript
+import perspective from "@perspective-dev/client";
+import type {
+    VirtualServerHandler,
+    ColumnType,
+    ViewConfig,
+    ViewWindow,
+    VirtualDataSlice,
+} from "@perspective-dev/client";
+
+const handler = {
+    // Return a list of table names this server exposes
+    async getHostedTables(): Promise<string[]> {
+        return ["my_table"];
+    },
+
+    // Return the schema (column name → type) for a table
+    async tableSchema(tableId: string): Promise<Record<string, ColumnType>> {
+        return {
+            name:  "string",
+            price: "float",
+            date:  "date",
+        };
+    },
+
+    // Return the total row count for a table
+    async tableSize(tableId: string): Promise<number> {
+        return 1_000_000;
+    },
+
+    // Create a view — translate config into a query and store it keyed by viewId
+    async tableMakeView(
+        tableId: string,
+        viewId: string,
+        config: ViewConfig,
+    ): Promise<void> {
+        // config contains: group_by, split_by, sort, filter, columns, expressions
+        // Build and cache a query against your data source here.
+    },
+
+    // Clean up any resources held for a view
+    async viewDelete(viewId: string): Promise<void> {
+        // Release cached query state
+    },
+
+    // Fetch data for a view within a row/column viewport
+    async viewGetData(
+        viewId: string,
+        config: ViewConfig,
+        schema: Record<string, ColumnType>,
+        viewport: ViewWindow,
+        dataSlice: VirtualDataSlice,
+    ): Promise<void> {
+        // Execute the query for the given viewport.
+        // Push results column-by-column using dataSlice.setCol():
+        //   dataSlice.setCol("name",  ["Alice", "Bob"]);
+        //   dataSlice.setCol("price", [1200.0, 850.0]);
+    },
+
+    // Declare which Perspective features your handler supports
+    getFeatures() {
+        return {
+            group_by: true,
+            sort: true,
+            filter_ops: {
+                string: ["==", "!=", "contains", "is null", "is not null"],
+                float:  ["==", "!=", ">", "<", ">=", "<="],
+            },
+            aggregates: {
+                float:  ["sum", "avg", "count", "min", "max"],
+                string: ["count", "any"],
+            },
+        };
+    },
+} satisfies VirtualServerHandler;
+
+// Wire it up
+const messageHandler = perspective.createMessageHandler(handler);
+const client = await perspective.worker(messageHandler);
+const table = await client.open_table("my_table");
+document.getElementById("viewer").load(table);
+```
+
+### Features object
+
+The `getFeatures()` return value tells Perspective which query capabilities your handler supports. Perspective uses this to constrain what the UI offers to the user.
+
+| Field | Type | Description |
+|---|---|---|
+| `group_by` | `boolean` | Whether the handler supports row pivots. |
+| `sort` | `boolean` | Whether the handler supports sorting. |
+| `filter_ops` | `Record<ColumnType, string[]>` | Map of column type to supported filter operators. |
+| `aggregates` | `Record<ColumnType, string[]>` | Map of column type to supported aggregation functions. |
+
+<Tip>
+Declare only the features your handler actually implements. Perspective will disable unsupported UI controls rather than sending unsupported query configurations to your handler.
+</Tip>

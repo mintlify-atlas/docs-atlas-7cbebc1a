@@ -1,0 +1,282 @@
+---
+title: "Perspective React component: PerspectiveViewer guide"
+description: "The @perspective-dev/react package provides a PerspectiveViewer React component that wraps the Web Component with full TypeScript support."
+keywords: ["perspective", "react", "PerspectiveViewer", "PerspectiveWorkspace", "typescript", "hooks"]
+---
+
+`@perspective-dev/react` provides `PerspectiveViewer` and `PerspectiveWorkspace` — React components that wrap the `<perspective-viewer>` and `<perspective-workspace>` Web Components. They handle the lifecycle details that can trip you up when mixing Web Components with React: attaching property references instead of serialized HTML attributes, preventing spurious re-renders from causing data reloads, and correctly cleaning up WASM memory when components unmount.
+
+## Installation
+
+<CodeGroup>
+
+```bash npm
+npm install @perspective-dev/client @perspective-dev/viewer \
+  @perspective-dev/viewer-datagrid @perspective-dev/viewer-d3fc \
+  @perspective-dev/react
+```
+
+```bash yarn
+yarn add @perspective-dev/client @perspective-dev/viewer \
+  @perspective-dev/viewer-datagrid @perspective-dev/viewer-d3fc \
+  @perspective-dev/react
+```
+
+```bash pnpm
+pnpm add @perspective-dev/client @perspective-dev/viewer \
+  @perspective-dev/viewer-datagrid @perspective-dev/viewer-d3fc \
+  @perspective-dev/react
+```
+
+</CodeGroup>
+
+## WASM initialization
+
+Perspective's WASM engine must be bootstrapped before any component renders. Do this at the module level (outside your components), before calling `ReactDOM.createRoot`:
+
+```typescript
+import perspective from "@perspective-dev/client";
+import perspective_viewer from "@perspective-dev/viewer";
+
+import SERVER_WASM from "@perspective-dev/server/dist/wasm/perspective-server.wasm";
+import CLIENT_WASM from "@perspective-dev/viewer/dist/wasm/perspective-viewer.wasm";
+
+// Bootstrap WASM — must complete before rendering
+await Promise.all([
+    perspective.init_server(fetch(SERVER_WASM)),
+    perspective_viewer.init_client(fetch(CLIENT_WASM)),
+]);
+```
+
+See [Installing Perspective JavaScript packages](/javascript/installation) for bundler-specific WASM configuration.
+
+## PerspectiveViewer
+
+`PerspectiveViewer` accepts a `client` prop — a `Table` instance or a `Promise<Table>` — and an optional `config` prop for the initial `ViewerConfig`.
+
+### Basic example
+
+```typescript
+import React from "react";
+import { createRoot } from "react-dom/client";
+import { PerspectiveViewer } from "@perspective-dev/react";
+import perspective from "@perspective-dev/client";
+import "@perspective-dev/viewer-datagrid";
+import "@perspective-dev/viewer-d3fc";
+import "@perspective-dev/viewer/dist/css/pro.css";
+
+// Create a worker and table at module scope
+const WORKER = await perspective.worker();
+
+async function loadData(): Promise<Table> {
+    const resp = await fetch("data.arrow");
+    const buffer = await resp.arrayBuffer();
+    return await WORKER.table(buffer);
+}
+
+const App: React.FC = () => {
+    const [table] = React.useState(() => loadData());
+
+    React.useEffect(() => {
+        // Clean up the table when the component unmounts
+        return () => {
+            table.then((t) => t.delete({ lazy: true }));
+        };
+    }, []);
+
+    return (
+        <PerspectiveViewer
+            client={table}
+            config={{ group_by: ["Region"], columns: ["Sales", "Profit"] }}
+        />
+    );
+};
+
+createRoot(document.getElementById("root")!).render(<App />);
+```
+
+### Props
+
+<ParamField body="client" type="Table | Promise<Table>" required>
+  The Perspective `Table` to visualize, or a `Promise` that resolves to one. When `undefined`, the viewer renders empty. When the prop changes to a new table, the previous table is **not** automatically deleted — manage deletion yourself in a `useEffect` cleanup.
+</ParamField>
+
+<ParamField body="config" type="ViewerConfigUpdate">
+  Initial viewer configuration: `group_by`, `split_by`, `columns`, `sort`, `filter`, `plugin`, `theme`, `expressions`, etc. Updates to this prop call `viewer.restore()` on the underlying element.
+</ParamField>
+
+<ParamField body="className" type="string">
+  CSS class applied to the `<perspective-viewer>` element.
+</ParamField>
+
+<ParamField body="style" type="React.CSSProperties">
+  Inline styles applied to the `<perspective-viewer>` element.
+</ParamField>
+
+<ParamField body="onClick" type="(detail: PerspectiveClickEventDetail) => void">
+  Handler for `perspective-click` events. Receives the `detail` object with `config`, `column_names`, and `row`.
+</ParamField>
+
+<ParamField body="onConfigUpdate" type="(config: ViewerConfigUpdate) => void">
+  Handler for `perspective-config-update` events. Receives the current viewer config when the user changes a setting.
+</ParamField>
+
+<ParamField body="onSelect" type="(detail: PerspectiveSelectEventDetail) => void">
+  Handler for `perspective-select` events.
+</ParamField>
+
+### Handling config updates
+
+Use `onConfigUpdate` to track the viewer's configuration for persistence or for coordinating multiple viewers:
+
+```typescript
+const App: React.FC = () => {
+    const [table] = React.useState(() => loadData());
+    const [config, setConfig] = React.useState<ViewerConfigUpdate>({
+        group_by: ["State"],
+    });
+
+    const handleConfigUpdate = (updated: ViewerConfigUpdate) => {
+        // Remove the table reference from the config before storing
+        delete updated.table;
+        setConfig(updated);
+    };
+
+    return (
+        <PerspectiveViewer
+            client={table}
+            config={config}
+            onConfigUpdate={handleConfigUpdate}
+        />
+    );
+};
+```
+
+### Handling click events
+
+```typescript
+import type { PerspectiveClickEventDetail } from "@perspective-dev/viewer";
+
+const App: React.FC = () => {
+    const [table] = React.useState(() => loadData());
+
+    const handleClick = (detail: PerspectiveClickEventDetail) => {
+        console.log("Clicked row:", detail.row);
+        console.log("Columns:", detail.column_names);
+    };
+
+    return (
+        <PerspectiveViewer
+            client={table}
+            onClick={handleClick}
+        />
+    );
+};
+```
+
+## PerspectiveWorkspace
+
+`PerspectiveWorkspace` renders a multi-viewer layout with drag-and-drop panel management. Use it when you want multiple coordinated views of the same or different tables.
+
+```typescript
+import { PerspectiveWorkspace } from "@perspective-dev/react";
+import "@perspective-dev/workspace";
+
+const WORKSPACE_CONFIG = {
+    detail: { main: null },
+    sizes: [],
+    viewers: {},
+};
+
+const Dashboard: React.FC = () => {
+    const [layout, setLayout] = React.useState(WORKSPACE_CONFIG);
+
+    return (
+        <PerspectiveWorkspace
+            client={WORKER}
+            layout={layout}
+            onLayoutUpdate={setLayout}
+        />
+    );
+};
+```
+
+<Note>
+`PerspectiveWorkspace` requires `@perspective-dev/workspace` to be installed and imported as a side effect. Install it with `npm install @perspective-dev/workspace`.
+</Note>
+
+## Full example from the react-example
+
+The following is a condensed version of the [react-example](https://github.com/perspective-dev/perspective/tree/master/examples/react-example) showing a complete application with multiple viewers, workspace layout, and table lifecycle management:
+
+```typescript
+import * as React from "react";
+import { createRoot } from "react-dom/client";
+import { PerspectiveViewer, PerspectiveWorkspace } from "@perspective-dev/react";
+import perspective from "@perspective-dev/client";
+import type { Table } from "@perspective-dev/client";
+import type { ViewerConfigUpdate } from "@perspective-dev/viewer";
+
+const WORKER = await perspective.worker();
+
+async function createTable(): Promise<Table> {
+    const resp = await fetch("superstore.arrow");
+    const buffer = await resp.arrayBuffer();
+    return await WORKER.table(buffer);
+}
+
+const App: React.FC = () => {
+    const [table, setTable] = React.useState<Promise<Table> | undefined>(
+        () => createTable()
+    );
+    const [config, setConfig] = React.useState<ViewerConfigUpdate>({
+        group_by: ["State"],
+    });
+
+    // Clean up on unmount
+    React.useEffect(() => {
+        return () => {
+            table?.then((t) => t.delete({ lazy: true }));
+        };
+    }, []);
+
+    const onConfigUpdate = (updated: ViewerConfigUpdate) => {
+        delete updated.table;
+        setConfig(updated);
+    };
+
+    return (
+        <div style={{ display: "flex", flexDirection: "column", height: "100vh" }}>
+            <PerspectiveViewer
+                client={table}
+                config={config}
+                onConfigUpdate={onConfigUpdate}
+                style={{ flex: 1 }}
+            />
+        </div>
+    );
+};
+
+createRoot(document.getElementById("root")!).render(<App />);
+```
+
+## Next.js
+
+In Next.js, import `PerspectiveViewer` dynamically with `ssr: false` to prevent server-side rendering of a browser-only Web Component:
+
+```typescript
+import dynamic from "next/dynamic";
+
+const PerspectiveViewer = dynamic(
+    () => import("@perspective-dev/react").then((m) => m.PerspectiveViewer),
+    { ssr: false }
+);
+
+export default function Page() {
+    return <PerspectiveViewer client={table} />;
+}
+```
+
+<Warning>
+Perspective's WASM engine is browser-only. Any import of `@perspective-dev/client` or `@perspective-dev/viewer` in a Next.js server component will fail. Always use dynamic imports with `ssr: false` for both the component and the data loading logic.
+</Warning>

@@ -1,0 +1,198 @@
+---
+title: "Theming perspective-viewer with CSS custom properties"
+description: "Perspective ships with Pro Light and Pro Dark themes. Customize colors, fonts, and icons with CSS custom properties or build a custom theme."
+keywords: ["theme", "css", "perspective-viewer", "pro light", "pro dark", "custom theme", "css variables"]
+---
+
+`<perspective-viewer>` has no visual defaults of its own — colors, fonts, icons, and label text are all defined by CSS themes. Perspective ships with several ready-made themes, and you can create your own by overriding CSS custom properties. This page covers importing the built-in themes, switching between them at runtime, and building a custom theme from scratch.
+
+## Built-in themes
+
+Perspective includes six bundled themes. Import any of them as CSS side effects before mounting a viewer:
+
+<Tabs>
+  <Tab title="Individual imports">
+    ```javascript
+    // Thought Merchants' Prospective design — recommended defaults
+    import "@perspective-dev/viewer/dist/css/pro.css";
+    import "@perspective-dev/viewer/dist/css/pro-dark.css";
+
+    // Classic themes
+    import "@perspective-dev/viewer/dist/css/solarized.css";
+    import "@perspective-dev/viewer/dist/css/solarized-dark.css";
+    import "@perspective-dev/viewer/dist/css/monokai.css";
+    import "@perspective-dev/viewer/dist/css/vaporwave.css";
+    ```
+  </Tab>
+  <Tab title="All themes bundle">
+    ```javascript
+    // Import all built-in themes at once
+    import "@perspective-dev/viewer/dist/css/themes.css";
+    ```
+  </Tab>
+</Tabs>
+
+After importing a theme, any `<perspective-viewer>` on the page will automatically use the first loaded theme. The **Theme** selector in the viewer's UI will show all imported themes.
+
+### CDN link
+
+If you are not using a bundler, you can link themes directly from jsDelivr:
+
+```html
+<link
+    rel="stylesheet"
+    crossorigin="anonymous"
+    href="https://cdn.jsdelivr.net/npm/@perspective-dev/viewer/dist/css/pro.css"
+/>
+```
+
+<Note>
+Include `crossorigin="anonymous"` when loading themes from a cross-origin URL. Without it, `<perspective-viewer>` may fail to detect the theme and the Theme selector will appear empty. If theme detection fails, call `viewer.resetThemes()` to re-scan.
+</Note>
+
+## Applying a theme at runtime
+
+Set the active theme declaratively via an HTML attribute:
+
+```html
+<perspective-viewer theme="Pro Dark"></perspective-viewer>
+```
+
+Or programmatically via `restore()`:
+
+```javascript
+const viewer = document.querySelector("perspective-viewer");
+await viewer.restore({ theme: "Pro Dark" });
+await viewer.restore({ theme: "Pro Light" });
+```
+
+The theme name must match the theme's CSS class name as defined in the imported stylesheet.
+
+### Resetting theme detection
+
+If you add a theme stylesheet to the document after the viewer has already initialized, or if auto-detection fails for any reason, call `resetThemes()` to re-scan:
+
+```javascript
+// Re-scan and auto-detect all themes currently in the document
+viewer.resetThemes();
+
+// Or provide an explicit list of theme names
+viewer.resetThemes(["Pro Light", "Pro Dark"]);
+```
+
+## Custom themes
+
+The best starting point for a custom theme is to fork one of the existing themes from the [Perspective source repository](https://github.com/perspective-dev/perspective/tree/master/rust/perspective-viewer/src/themes). The themes are plain CSS — no preprocessor is required, though Perspective's own themes use one for convenience.
+
+<Warning>
+`<perspective-viewer>` has no built-in defaults for icons or label text. A theme built from scratch must define every icon variable and translation variable, or the UI will render without icons and with empty labels. Import `themes.css` alongside your custom theme to inherit these definitions, then override individual variables as needed.
+</Warning>
+
+### Icons
+
+UI icons are defined via CSS custom properties in `@perspective-dev/viewer/dist/css/icons.css`. Perspective uses font ligatures — each icon variable is set to a ligature string rendered in the icon font:
+
+```css
+:root {
+    --perspective-icon-settings: "settings";
+    --perspective-icon-close:    "close";
+    /* ... */
+}
+```
+
+Import `icons.css` (or the full `themes.css`) to get working icons, then override individual icon variables in your theme:
+
+```css
+@import "@perspective-dev/viewer/dist/css/themes.css";
+
+perspective-viewer.my-theme {
+    --perspective-icon-settings: "tune";
+}
+```
+
+### Translation (UI label text)
+
+UI strings are also CSS custom properties, defined in `@perspective-dev/viewer/dist/css/intl.css`. Override them to translate or relabel UI elements:
+
+```css
+perspective-viewer.my-theme {
+    --perspective-column-settings-label: "Column options";
+    --perspective-group-by-label:        "Row pivot";
+}
+```
+
+### Color customization example
+
+The most common customization is adjusting the color palette. Perspective themes use a layered set of CSS custom properties:
+
+```css
+perspective-viewer.my-theme {
+    /* Background and surface colors */
+    --theme-background:          #1e1e2e;
+    --theme-color:               #cdd6f4;
+    --theme-component-border:    1px solid #313244;
+    --theme-sidebar-background:  #181825;
+
+    /* Active/selected states */
+    --theme-selected-color:      #89b4fa;
+    --theme-active-color:        #cba6f7;
+
+    /* Datagrid column-type colors */
+    --theme-integer-color:       #a6e3a1;
+    --theme-float-color:         #89dceb;
+    --theme-string-color:        #f38ba8;
+    --theme-date-color:          #fab387;
+    --theme-boolean-color:       #f9e2af;
+}
+```
+
+### d3fc chart color series
+
+Chart series colors in the d3fc plugin are controlled by a set of ordered CSS custom properties:
+
+```css
+perspective-viewer.my-theme {
+    --d3fc-series:     rgba(137, 180, 250, 0.8);   /* series 1 */
+    --d3fc-series-1:   rgba(166, 227, 161, 0.8);   /* series 2 */
+    --d3fc-series-2:   rgba(243, 139, 168, 0.8);   /* series 3 */
+    --d3fc-series-3:   rgba(249, 226, 175, 0.8);   /* series 4 */
+    --d3fc-series-4:   rgba(203, 166, 247, 0.8);   /* series 5 */
+    --d3fc-series-5:   rgba(137, 220, 235, 0.8);   /* series 6 */
+
+    /* Axis and grid styling */
+    --d3fc-gridline--color:   rgba(205, 214, 244, 0.1);
+    --d3fc-axis--ticks:       rgba(205, 214, 244, 0.5);
+}
+```
+
+### Minimal custom theme setup
+
+```css
+/* my-theme.css */
+
+/* Import base definitions for icons and labels */
+@import "@perspective-dev/viewer/dist/css/themes.css";
+
+/* Scope all overrides to your theme's attribute */
+perspective-viewer[theme="My Theme"] {
+    /* Required: define color palette */
+    --theme-background: #fff;
+    --theme-color:      #111;
+
+    /* Required: assign your theme's name */
+    --perspective-theme: "My Theme";
+}
+```
+
+Then import and apply it:
+
+```javascript
+import "@perspective-dev/viewer/dist/css/themes.css";
+import "./my-theme.css";
+
+await viewer.restore({ theme: "My Theme" });
+```
+
+<Tip>
+Use browser DevTools to inspect a running `<perspective-viewer>` and enumerate the CSS custom properties already defined by an existing theme. This is the fastest way to discover which variables control which UI elements.
+</Tip>

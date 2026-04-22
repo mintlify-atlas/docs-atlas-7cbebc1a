@@ -1,0 +1,292 @@
+---
+title: "Tables and Views: Perspective WASM data engine API"
+description: "Use @perspective-dev/client to create Tables and Views in a Web Worker, Node.js process, or via WebSocket — without any UI dependency."
+keywords: ["perspective", "table", "view", "worker", "websocket", "node.js", "arrow", "data engine"]
+---
+
+`@perspective-dev/client` is the standalone Perspective data engine — a C++ query engine compiled to WebAssembly. You can use it independently of `<perspective-viewer>` to create `Table` and `View` objects for data processing, serialization, or streaming, whether in a browser Web Worker, a Node.js process, or against a remote server via WebSocket. This page covers the full lifecycle: connecting to a client, loading data, querying with views, serializing results, streaming updates, and cleaning up resources.
+
+## Connecting a Client
+
+A `Client` is your entry point to a Perspective engine. There are three variants depending on your environment.
+
+### Web Worker (browser)
+
+Calling `perspective.worker()` spins up a dedicated Web Worker with a built-in Perspective engine and returns a `Client` connected to it. All computation happens off the main thread.
+
+```javascript
+import perspective from "@perspective-dev/client";
+import perspective_viewer from "@perspective-dev/viewer";
+
+// Bootstrap WASM first (see /javascript/installation)
+await Promise.all([
+    perspective.init_server(fetch(SERVER_WASM)),
+    perspective_viewer.init_client(fetch(CLIENT_WASM)),
+]);
+
+const client = await perspective.worker();
+```
+
+You can create multiple Web Worker clients. Each is an independent engine with its own memory space.
+
+### WebSocket (browser or Node.js)
+
+Connect to a remote Perspective server running in Node.js, Python, or Rust via `perspective.websocket()`:
+
+```javascript
+const client = perspective.websocket("ws://localhost:8080/");
+```
+
+`Table` and `View` objects created through this client live on the server. Only query results are transferred to the browser.
+
+### Node.js (in-process)
+
+In Node.js, `require('@perspective-dev/client')` returns the `Client` API directly — no `.worker()` call is needed because everything runs synchronously in the main process:
+
+```javascript
+const perspective = require("@perspective-dev/client");
+
+// `perspective` IS the client; call table() directly
+const table = await perspective.table(data);
+```
+
+## Creating Tables
+
+A `Table` is Perspective's core columnar data store. Create one by passing any of the supported input formats to `client.table()`.
+
+### From JSON array
+
+```javascript
+const table = await client.table([
+    { name: "Alice", sales: 1200, region: "West" },
+    { name: "Bob",   sales:  850, region: "East" },
+    { name: "Carol", sales: 2100, region: "West" },
+]);
+```
+
+### From column-oriented object
+
+```javascript
+const table = await client.table({
+    name:   ["Alice", "Bob", "Carol"],
+    sales:  [1200, 850, 2100],
+    region: ["West", "East", "West"],
+});
+```
+
+### From CSV
+
+```javascript
+const table = await client.table("name,sales,region\nAlice,1200,West\nBob,850,East");
+```
+
+### From Apache Arrow
+
+```javascript
+const response = await fetch("data.arrow");
+const buffer = await response.arrayBuffer();
+const table = await client.table(buffer);
+```
+
+### With a schema
+
+Pass a schema object to define column types explicitly. This is useful when you want to create an empty table and stream data into it later:
+
+```javascript
+const table = await client.table({
+    name:   "string",
+    sales:  "float",
+    active: "boolean",
+    date:   "date",
+});
+```
+
+### TableInitOptions
+
+<ParamField body="index" type="string">
+  Name of a column to use as the primary key. Rows with duplicate index values are upserted rather than appended.
+</ParamField>
+
+<ParamField body="limit" type="number">
+  Maximum number of rows the table can hold. When the limit is reached, the oldest rows are evicted in a circular-buffer fashion.
+</ParamField>
+
+<ParamField body="name" type="string">
+  A name for the table, used to reference it when hosting a `WebSocketServer`.
+</ParamField>
+
+```javascript
+// Indexed table — updates upsert by "id"
+const table = await client.table(data, { index: "id" });
+
+// Capped table — keeps only the last 10 000 rows
+const table = await client.table(data, { limit: 10_000 });
+
+// Named table — accessible from browser clients via open_table()
+const table = await client.table(data, { name: "sales_data" });
+```
+
+## Creating Views
+
+A `View` is a filtered, sorted, pivoted, and projected window over a `Table`. Views are lazy — they compute on demand when you request data.
+
+```javascript
+const view = await table.view({
+    group_by:  ["Region"],
+    split_by:  ["Category"],
+    columns:   ["Sales", "Profit"],
+    sort:      [["Sales", "desc"]],
+    filter:    [["Sales", ">", 500]],
+    expressions: { "Margin %": '"Profit" / "Sales" * 100' },
+});
+```
+
+### ViewConfig fields
+
+<ParamField body="group_by" type="string[]">
+  Columns to pivot on as row groups. Creates a hierarchical aggregation.
+</ParamField>
+
+<ParamField body="split_by" type="string[]">
+  Columns to pivot on as column groups. Creates a cross-tabulation.
+</ParamField>
+
+<ParamField body="columns" type="string[]">
+  Columns (or expression names) to include in the output. Omit to include all columns.
+</ParamField>
+
+<ParamField body="sort" type="[string, string][]">
+  Array of `[column, direction]` pairs. Direction is `"asc"` or `"desc"`.
+</ParamField>
+
+<ParamField body="filter" type="[string, string, any][]">
+  Array of `[column, operator, value]` filter expressions. Supported operators: `"=="`, `"!="`, `">"`, `"<"`, `">="`, `"<="`, `"contains"`, `"is null"`, `"is not null"`.
+</ParamField>
+
+<ParamField body="expressions" type="Record<string, string>">
+  Named computed columns as ExprTK expression strings. Expression names can then be used in `columns`, `group_by`, etc.
+</ParamField>
+
+## Serializing data
+
+A `View` can export its result set in multiple formats. All methods return a `Promise`.
+
+```javascript
+const view = await table.view({ group_by: ["Region"], columns: ["Sales"] });
+
+// Array of row objects
+const rows = await view.to_json();
+
+// Object of column arrays
+const cols = await view.to_columns();
+
+// CSV string
+const csv = await view.to_csv();
+
+// NDJSON string
+const ndjson = await view.to_ndjson();
+
+// Apache Arrow ArrayBuffer
+const arrow = await view.to_arrow();
+```
+
+<Tip>
+`to_arrow()` is the most efficient format for large datasets and round-tripping back into another `Table`. Use it for inter-process data transfer.
+</Tip>
+
+## Streaming updates
+
+`table.update()` appends new rows or upserts existing ones (if the table has an `index`). All `View`s and `<perspective-viewer>` elements bound to the table update automatically.
+
+```javascript
+// Append new rows
+await table.update([
+    { name: "Dave", sales: 760, region: "North" },
+]);
+
+// Upsert by index (if table was created with { index: "name" })
+await table.update([{ name: "Alice", sales: 1500 }]);
+```
+
+To remove rows from an indexed table:
+
+```javascript
+await table.remove(["Alice", "Bob"]); // pass an array of index values
+```
+
+### Listening for updates
+
+Register a callback on a `View` to be notified whenever the underlying data changes:
+
+```javascript
+view.on_update(async (updated) => {
+    console.log("Table updated; fetching new data...");
+    const latest = await view.to_json();
+    console.log(latest);
+}, { mode: "row" }); // "row" mode passes the delta rows to the callback
+```
+
+## Joining Tables
+
+`perspective.join()` creates a reactive read-only table by joining two source tables on a shared key column:
+
+```javascript
+const orders   = await client.table([{ id: 1, product_id: 101, qty: 5 }]);
+const products = await client.table([{ product_id: 101, name: "Widget" }]);
+
+const joined = await perspective.join(orders, products, "product_id");
+const view   = await joined.view();
+const data   = await view.to_json();
+```
+
+Pass a `join_type` option for left or outer joins:
+
+```javascript
+const left  = await perspective.join(a, b, "id", { join_type: "left" });
+const outer = await perspective.join(a, b, "id", { join_type: "outer" });
+```
+
+The joined table automatically recomputes when either source table is updated.
+
+## Hosting a Node.js WebSocket server
+
+For very large datasets, you can keep data entirely on the server and serve it to browser clients over WebSocket:
+
+```javascript
+const { WebSocketServer, table } = require("@perspective-dev/client");
+const fs = require("fs");
+
+const host = new WebSocketServer({ assets: [__dirname], port: 8080 });
+
+// Load a file and register it as a named table
+const arrow = fs.readFileSync(__dirname + "/data.lz4.arrow");
+await table(arrow, { name: "sales_data" });
+```
+
+Browser clients then open the named table by name:
+
+```javascript
+const client = perspective.websocket("ws://localhost:8080/");
+const serverTable = await client.open_table("sales_data");
+await viewer.load(serverTable);
+```
+
+See [Theming and styling](/javascript/theming) for applying themes, and [Virtual servers](/javascript/virtual-servers) for delegating queries to DuckDB or ClickHouse.
+
+## Cleaning up resources
+
+Perspective allocates data in the WebAssembly heap, which is not garbage-collected by JavaScript. Explicitly delete resources when you are done:
+
+```javascript
+await view.delete();  // Must delete views before the table they depend on
+
+// table.delete() throws if any views or viewers are still attached
+await table.delete();
+
+// Viewer cleanup (for <perspective-viewer> elements)
+await viewer.delete();
+```
+
+<Warning>
+Failing to call `delete()` on `Table` and `View` objects will leak WebAssembly memory for the lifetime of the page.
+</Warning>

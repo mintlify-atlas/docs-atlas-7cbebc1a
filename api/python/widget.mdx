@@ -1,0 +1,254 @@
+---
+title: "PerspectiveWidget JupyterLab API"
+description: "API reference for PerspectiveWidget: constructor arguments, viewer config kwargs, update/replace methods, and save/restore for notebook state."
+keywords: ["perspective", "jupyter", "widget", "jupyterlab", "python", "api", "notebook"]
+---
+
+`PerspectiveWidget` brings the full `<perspective-viewer>` experience into JupyterLab and classic Jupyter Notebook. It wraps a `perspective.Table` (or creates one from raw data) and renders the interactive Perspective UI inline in a notebook cell. The widget shares the same viewer configuration API as the JavaScript `<perspective-viewer>` Web Component — `save()`, `restore()`, and all `ViewConfig` kwargs — so dashboards built in a notebook can be serialized and replayed exactly.
+
+---
+
+## Import
+
+```python
+# Preferred import path
+from perspective.widget import PerspectiveWidget
+
+# Also available directly on the top-level module
+import perspective
+w = perspective.PerspectiveWidget(data)
+```
+
+---
+
+## Constructor
+
+### `PerspectiveWidget(data, **kwargs)`
+
+Creates a new Perspective widget and, if `data` is not already a `perspective.Table`, creates a new table internally.
+
+```python
+import pandas as pd
+from perspective.widget import PerspectiveWidget
+
+df = pd.DataFrame({
+    "date": pd.date_range("2024-01-01", periods=100),
+    "region": ["East", "West"] * 50,
+    "sales": range(100),
+})
+
+# Basic widget
+w = PerspectiveWidget(df)
+
+# With viewer configuration
+w = PerspectiveWidget(
+    df,
+    plugin="X Bar",
+    group_by=["region"],
+    columns=["sales"],
+    aggregates={"sales": "sum"},
+    sort=[["sales", "desc"]],
+    theme="Pro Dark",
+)
+```
+
+<ParamField path="data" type="TableData | perspective.Table | None" required>
+  The data source for the widget. Accepted values:
+
+  | Type | Behavior |
+  |------|----------|
+  | `perspective.Table` | Widget takes ownership; schema and index are preserved |
+  | `pandas.DataFrame` | Creates a new table internally |
+  | `polars.DataFrame` | Creates a new table internally |
+  | `pyarrow.Table` | Creates a new table internally |
+  | `dict[str, list]` | Column-oriented data; creates a new table |
+  | `list[dict]` | Row-oriented data; creates a new table |
+  | `dict[str, str]` | Schema dict; creates an empty table with fixed types |
+  | `None` | Creates a widget with no data; call `load()` later |
+
+  <Note>
+    Do not pass an empty `dict` or `list`. Use `None` to defer data loading.
+  </Note>
+</ParamField>
+
+<ParamField path="plugin" type="str">
+  The visualization plugin to activate. Examples: `"Datagrid"`, `"X Bar"`, `"X/Y Scatter"`, `"Heatmap"`, `"Treemap"`, `"Sunburst"`.
+</ParamField>
+
+<ParamField path="group_by" type="list[str]">
+  Column names to group by (row pivot).
+</ParamField>
+
+<ParamField path="split_by" type="list[str]">
+  Column names to split by (column pivot).
+</ParamField>
+
+<ParamField path="columns" type="list[str]">
+  Which columns to display and in what order.
+</ParamField>
+
+<ParamField path="sort" type="list[list[str]]">
+  Sort order as `[column, direction]` pairs. Valid directions: `"asc"`, `"desc"`, `"asc abs"`, `"desc abs"`.
+</ParamField>
+
+<ParamField path="filter" type="list[list]">
+  Filter conditions as `[column, operator, value]` triples.
+</ParamField>
+
+<ParamField path="expressions" type="dict[str, str]">
+  Named computed columns mapping alias → expression string.
+</ParamField>
+
+<ParamField path="aggregates" type="dict[str, str]">
+  Per-column aggregate function overrides.
+</ParamField>
+
+<ParamField path="theme" type="str">
+  Theme name. Examples: `"Pro Light"`, `"Pro Dark"`.
+</ParamField>
+
+<ParamField path="settings" type="bool" default="False">
+  Whether the configuration panel is open on display.
+</ParamField>
+
+---
+
+## Methods
+
+---
+
+### `widget.load(data)`
+
+Loads new data into the widget, replacing any previously bound table or dataset.
+
+```python
+w = PerspectiveWidget(None)
+df = pd.read_csv("sales.csv")
+w.load(df)
+```
+
+<ParamField path="data" type="TableData | perspective.Table" required>
+  The new data source. Accepts the same types as the constructor.
+</ParamField>
+
+---
+
+### `widget.update(data)`
+
+Streams new rows into the underlying table. On indexed tables, rows whose index value matches an existing row are updated in-place; otherwise they are appended.
+
+```python
+w.update([{"id": 101, "sales": 9999}])
+w.update(new_df)
+```
+
+<ParamField path="data" type="UpdateData" required>
+  New rows in any supported format.
+</ParamField>
+
+---
+
+### `widget.replace(data)`
+
+Replaces all rows in the underlying table with new data conforming to the existing schema. Equivalent to `clear()` followed by `update()`, but atomic.
+
+```python
+w.replace(refreshed_df)
+```
+
+<ParamField path="data" type="UpdateData" required>
+  Replacement data in any supported format.
+</ParamField>
+
+---
+
+### `widget.save()`
+
+Serializes the widget's current viewer configuration (plugin, columns, group_by, filters, etc.) to a plain Python dict. The dict can be stored in notebook metadata, a database, or a file, and later restored exactly.
+
+```python
+config = w.save()
+# {
+#   "plugin": "X Bar",
+#   "columns": ["sales"],
+#   "group_by": ["region"],
+#   "sort": [["sales", "desc"]],
+#   "settings": False,
+#   ...
+# }
+
+import json
+with open("dashboard.json", "w") as f:
+    json.dump(config, f)
+```
+
+<ResponseField name="returns" type="dict">
+  A complete `ViewerConfig` dict including all current viewer settings.
+</ResponseField>
+
+---
+
+### `widget.restore(config)`
+
+Applies a previously saved `ViewerConfig` dict to the widget, re-rendering it with the saved configuration.
+
+```python
+import json
+
+with open("dashboard.json") as f:
+    config = json.load(f)
+
+w.restore(config)
+```
+
+<ParamField path="config" type="dict" required>
+  A `ViewerConfig` dict as returned by `save()`.
+</ParamField>
+
+---
+
+### `widget.delete()`
+
+Frees all server-side resources associated with the widget's underlying `Table` and `View`. Call this when you are done with a widget to avoid memory leaks in long-running Jupyter sessions.
+
+```python
+w.delete()
+```
+
+---
+
+## Relationship to `perspective.Table`
+
+When you pass a `perspective.Table` to `PerspectiveWidget`, the widget does **not** create a new table — it binds directly to the existing one. This means:
+
+- Updates to the table via `table.update()` are reflected live in the widget.
+- Multiple widgets can share the same table.
+- Calling `widget.delete()` does **not** delete the underlying table; you must delete the table separately if needed.
+
+```python
+server = perspective.Server()
+client = server.new_local_client()
+table = client.table(df, index="id")
+
+# Two widgets sharing one table
+w1 = PerspectiveWidget(table, plugin="Datagrid")
+w2 = PerspectiveWidget(table, plugin="X Bar", group_by=["region"])
+
+# Update the table — both widgets update live
+table.update([{"id": 1, "sales": 500}])
+```
+
+---
+
+## Supported data types
+
+| Input type | Notes |
+|-----------|-------|
+| `pandas.DataFrame` | Converted via `pyarrow.Table.from_pandas` |
+| `polars.DataFrame` | Converted via Arrow |
+| `pyarrow.Table` | Most efficient; schema not inferred |
+| `dict[str, list]` | Column-oriented; types inferred |
+| `list[dict]` | Row-oriented; types inferred |
+| `dict[str, str]` | Schema; creates empty table |
+| `perspective.Table` | Bound directly; no copy |
+| `None` | Deferred; call `load()` later |

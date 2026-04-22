@@ -1,0 +1,228 @@
+---
+title: "perspective-viewer Web Component: interactive guide"
+description: "The <perspective-viewer> Web Component provides a full interactive analytics UI with plugins, theming, save/restore, and export support."
+keywords: ["perspective-viewer", "web component", "visualization", "UI", "save", "restore", "events"]
+---
+
+`<perspective-viewer>` is a self-contained analytics UI packaged as a standard Web Component. Once imported, the element is available in any HTML page without any framework. It renders your data through interchangeable visualization plugins — datagrid, line chart, bar chart, scatter plot, heatmap, treemap, and more — and exposes a full configuration panel for pivots, sorts, filters, and computed columns, all without writing any additional code.
+
+## Basic usage
+
+Import `@perspective-dev/viewer` alongside any plugin packages, create a `Table` via a Web Worker client, then call `load()` on the element:
+
+```html
+<perspective-viewer id="viewer"></perspective-viewer>
+
+<script type="module">
+    import perspective from "@perspective-dev/client";
+    import "@perspective-dev/viewer";
+    import "@perspective-dev/viewer-datagrid";
+    import "@perspective-dev/viewer-d3fc";
+
+    // Bootstrap WASM (see /javascript/installation for bundler details)
+    const worker = await perspective.worker();
+    const table = await worker.table({
+        name: ["Alice", "Bob", "Carol"],
+        sales: [1200, 850, 2100],
+        region: ["West", "East", "West"],
+    });
+
+    await document.getElementById("viewer").load(table);
+</script>
+```
+
+Plugin packages register themselves automatically when imported. Their renderers then appear in the **Plugin** dropdown in the viewer's UI.
+
+## HTML attributes
+
+You can set an initial configuration declaratively using HTML attributes. The viewer reads these once on initialization:
+
+```html
+<perspective-viewer
+    columns='["Sales", "Profit"]'
+    group-by='["Region"]'
+    sort='[["Sales", "desc"]]'
+    theme="Pro Dark">
+</perspective-viewer>
+```
+
+Attributes accept JSON-serialized values matching the `ViewerConfig` shape. Use `restore()` in JavaScript for the full range of options.
+
+## UI features
+
+The viewer's side panel exposes every configuration option through a visual interface:
+
+- **Column list** — drag columns into the **Group By**, **Split By**, **Sort**, and **Filter** drop zones.
+- **New Column** button — opens an expression editor for creating computed columns using Perspective's ExprTK-based expression language.
+- **Plugin selector** — switch between installed visualization plugins.
+- **Theme selector** — toggle between available CSS themes.
+- **Export** — download the current view as CSV or Apache Arrow.
+- **Copy** — copy the current view data to the clipboard.
+- **Reset** — restore all settings to their data-relative defaults.
+
+## Key methods
+
+| Method | Description |
+|---|---|
+| `load(table)` | Bind a `Table` (or `Promise<Table>`) to the viewer and render it. |
+| `restore(config)` | Apply a partial or full `ViewerConfig` object; merges with current state. |
+| `save()` | Serialize the entire viewer configuration to a JSON-ready object. |
+| `reset(all?)` | Reset all configuration properties. Pass `true` to also reset expressions. |
+| `getTable()` | Return the bound `Table` instance. |
+| `flush()` | Return a `Promise` that resolves once all pending UI updates are painted. |
+| `delete()` | Release all WebAssembly memory held by the viewer. |
+
+## Sharing a Table between viewers
+
+Multiple `<perspective-viewer>` elements can share a single `Table`. Each viewer maintains its own independent configuration while reacting to the same underlying data:
+
+```javascript
+const worker = await perspective.worker();
+const table = await worker.table(data);
+
+await document.getElementById("viewer1").load(table);
+await document.getElementById("viewer2").load(table);
+
+// Both viewers update when the table changes
+await table.update([{ region: "North", sales: 999 }]);
+```
+
+<Note>
+`table.delete()` will throw if any `<perspective-viewer>` element is still bound to the table. Call `viewer.delete()` on each viewer first, or pass `{ lazy: true }` to defer deletion until all viewers are gone.
+</Note>
+
+## Save and restore
+
+`<perspective-viewer>` is fully serializable. Use `save()` and `restore()` to persist and replay any configuration — including columns, pivots, sort order, filters, expressions, plugin, theme, and panel visibility.
+
+```javascript
+// Serialize the entire current configuration
+const config = await viewer.save();
+
+// Later, apply it back to any viewer with the same schema
+await viewer.restore(config);
+```
+
+`save()` returns a plain object (JSON-compatible). You can store it in `localStorage`, a database, or a URL parameter.
+
+### Updating individual properties
+
+Pass a partial object to `restore()` to update only specific properties without resetting others:
+
+```javascript
+// Switch plugin
+await viewer.restore({ plugin: "X Bar" });
+
+// Apply a group-by pivot
+await viewer.restore({ group_by: ["Region"] });
+
+// Add a filter
+await viewer.restore({ filter: [["Sales", "<", 1000]] });
+
+// Open the settings panel
+await viewer.restore({ settings: true });
+
+// Create a computed expression column
+await viewer.restore({
+    columns: ['"Sales" + 100'],
+    expressions: { "Boosted Sales": '"Sales" + 100' },
+});
+
+// Reset just the filter, preserve everything else
+await viewer.restore({ filter: undefined });
+
+// Reset all settings at once
+await viewer.reset();
+```
+
+<Tip>
+The fastest way to generate a `restore()` config for a specific layout is to configure the viewer interactively in the browser, then run `copy(await document.querySelector("perspective-viewer").save())` in the Chrome DevTools console to copy the JSON to your clipboard.
+</Tip>
+
+### Save formats
+
+`save()` also supports compact formats for storage efficiency:
+
+```javascript
+const json_token = await viewer.save();           // plain object
+const string_token = await viewer.save("string"); // base64-encoded msgpack
+```
+
+<Warning>
+Do not JSON-stringify a plain object token before passing it to `restore()`. When `restore()` receives a string, it assumes base64-encoded msgpack. Pass the plain object directly.
+</Warning>
+
+## Events
+
+`<perspective-viewer>` emits custom DOM events in addition to standard HTML element events:
+
+### perspective-config-update
+
+Fired whenever the viewer's configuration changes — either through the UI or via `restore()`. Use this to persist the configuration:
+
+```javascript
+viewer.addEventListener("perspective-config-update", async () => {
+    const config = await viewer.save();
+    localStorage.setItem("viewer-config", JSON.stringify(config));
+});
+```
+
+### perspective-click
+
+Fired when the user clicks a row or chart element. The event `detail` object contains:
+
+- `config` — a `filter` config that isolates the clicked data point; pass it to `restore()` to drill down.
+- `column_names` — an array of the column names associated with the click.
+- `row` — the row data object.
+
+```javascript
+viewer.addEventListener("perspective-click", (event) => {
+    const { config, column_names, row } = event.detail;
+    console.log("Clicked row:", row);
+    // Drill down into the clicked data
+    viewer.restore(config);
+});
+```
+
+## Loading from a remote server
+
+To load data from a Perspective server instead of a local Web Worker, connect via WebSocket and open a named table:
+
+```javascript
+const websocket = await perspective.websocket(
+    window.location.origin.replace("http", "ws")
+);
+
+// Open a table that was pre-loaded on the server
+const serverTable = await websocket.open_table("table_one");
+await viewer.load(serverTable);
+```
+
+All `Table` and `View` operations run on the server; only rendered data is sent to the browser.
+
+## Theming
+
+Import a CSS theme before rendering any viewer:
+
+```javascript
+import "@perspective-dev/viewer/dist/css/pro.css";      // Pro Light
+import "@perspective-dev/viewer/dist/css/pro-dark.css"; // Pro Dark
+```
+
+Then apply a theme programmatically:
+
+```javascript
+await viewer.restore({ theme: "Pro Dark" });
+```
+
+See [Theming and styling](/javascript/theming) for the full list of built-in themes and instructions for creating custom ones.
+
+## Cleaning up
+
+Perspective stores data in the WebAssembly heap, which is not managed by the JavaScript garbage collector. Always explicitly delete resources when you are done with them:
+
+```javascript
+await viewer.delete();    // Release the viewer's WASM memory
+await view.delete();      // Release a View
+await table.delete();     // Release the Table (fails if viewers are still attached)
+```

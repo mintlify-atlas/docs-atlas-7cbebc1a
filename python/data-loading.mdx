@@ -1,0 +1,229 @@
+---
+title: "Loading and updating data in Python Tables"
+description: "Create Perspective Tables from Python dicts, pandas DataFrames, PyArrow tables, and CSV strings. Stream updates and remove rows by index."
+---
+
+Perspective's `Table` is the central data primitive: a typed, columnar store backed by the same C++ engine used in the WebAssembly and Rust runtimes. In Python you can create a `Table` from a variety of common data formats, update it with streaming data, remove rows by primary key, and query it through `View` objects that support grouping, filtering, sorting, and serialization to Arrow, JSON, CSV, or pandas.
+
+## Creating a server and client
+
+All `Table` and `View` instances are owned by a `Server`. Obtain a synchronous local client before creating any tables:
+
+```python
+from perspective import Server
+
+server = Server()
+client = server.new_local_client()
+```
+
+## Supported input formats
+
+`client.table()` accepts any of the following:
+
+| Format | Example type |
+| --- | --- |
+| Column-oriented dict | `{"col": [1, 2, 3]}` |
+| List of row dicts | `[{"col": 1}, {"col": 2}]` |
+| `pandas.DataFrame` | `pd.DataFrame(...)` |
+| `polars.DataFrame` | `pl.DataFrame(...)` |
+| Apache Arrow bytes | `bytes` from `pyarrow` |
+| CSV string | `"col\n1\n2\n3"` |
+
+<CodeGroup>
+
+```python Dict / list of dicts
+client.table({"name": ["Alice", "Bob"], "score": [95, 87]})
+
+# Or as a list of row dicts
+client.table([{"name": "Alice", "score": 95}, {"name": "Bob", "score": 87}])
+```
+
+```python pandas.DataFrame
+import pandas as pd
+from datetime import date, datetime
+import numpy as np
+
+data = pd.DataFrame({
+    "int": np.arange(100),
+    "float": [i * 1.5 for i in range(100)],
+    "bool": [True for i in range(100)],
+    "date": [date.today() for i in range(100)],
+    "datetime": [datetime.now() for i in range(100)],
+    "string": [str(i) for i in range(100)],
+})
+
+table = client.table(data)
+```
+
+```python polars.DataFrame
+import polars as pl
+
+df = pl.DataFrame({"a": [1, 2, 3, 4, 5]})
+table = client.table(df)
+```
+
+```python Apache Arrow
+import pyarrow as pa
+
+arrow_table = pa.table({"x": [1.0, 2.0], "y": ["a", "b"]})
+sink = pa.BufferOutputStream()
+writer = pa.ipc.new_stream(sink, arrow_table.schema)
+writer.write_table(arrow_table)
+writer.close()
+
+table = client.table(sink.getvalue().to_pybytes())
+```
+
+```python CSV string
+csv = "name,score\nAlice,95\nBob,87\n"
+table = client.table(csv)
+```
+
+</CodeGroup>
+
+## Defining a schema
+
+Pass a dict of `{column_name: type}` to create an empty table with explicit column types. Valid type strings are `"integer"`, `"float"`, `"string"`, `"boolean"`, `"date"`, and `"datetime"`.
+
+```python
+table = client.table({
+    "symbol": "string",
+    "price": "float",
+    "volume": "integer",
+    "timestamp": "datetime",
+})
+```
+
+Schemas are useful when you want to enforce column types before any data arrives, or when you need to distinguish `integer` from `float` for columns that would otherwise be inferred identically.
+
+## Index option: keyed tables
+
+Set `index` to a column name to enable row-level updates and removes. The index column acts as a primary key — subsequent updates with the same key overwrite the existing row rather than appending.
+
+```python
+table = client.table(data, index="float")
+
+# Update a row in-place
+table.update([{"float": 1.5, "string": "updated"}])
+
+# Remove a row by key
+table.remove([1.5])
+```
+
+<Note>
+  `table.remove()` requires an indexed table. Calling it on a non-indexed table raises an error.
+</Note>
+
+## Limit option: rolling window
+
+Set `limit` to cap the table at a fixed number of rows. When new data is appended that would exceed the limit, the oldest rows are evicted automatically.
+
+```python
+# Keep only the 1,000 most recent rows
+table = client.table(initial_data, limit=1000)
+```
+
+## Streaming updates
+
+Call `table.update()` at any time to append new rows or overwrite existing ones (if indexed). The update is propagated immediately to all open `View` instances and their callbacks.
+
+```python
+for tick in market_feed():
+    table.update([{"symbol": tick.symbol, "price": tick.price}])
+```
+
+## Clearing and replacing data
+
+```python
+# Remove all rows, keep the schema
+table.clear()
+
+# Replace all data atomically
+table.replace(new_data)
+```
+
+## Callbacks: reacting to updates
+
+Register a callback on a `View` with `on_update` to be notified whenever the underlying table changes. Use `remove_update` with the returned ID to unsubscribe a named callback.
+
+```python
+view = table.view()
+
+def on_data_changed():
+    print("Table updated — refreshing dashboard")
+
+callback_id = view.on_update(on_data_changed)
+
+# Later, to unsubscribe:
+view.remove_update(callback_id)
+```
+
+Lambda callbacks work too, but cannot be removed later:
+
+```python
+view.on_update(lambda: print("updated"))
+```
+
+You can also listen for view deletion:
+
+```python
+on_delete_id = view.on_delete(lambda: print("view deleted"))
+view.remove_delete(on_delete_id)
+```
+
+## Creating a View
+
+`table.view()` returns a virtual query result. Pass configuration kwargs to apply grouping, filtering, sorting, and column selection.
+
+```python
+view = table.view(
+    group_by=["CounterParty", "Security"],
+    filter=[["bool", "==", True]],
+    sort=[["float", "desc"]],
+)
+```
+
+Views are read-only and update reactively when the source table changes.
+
+## Serializing View output
+
+<CodeGroup>
+
+```python Apache Arrow
+arrow_bytes = view.to_arrow()
+```
+
+```python JSON rows
+rows = view.to_json()   # list of row dicts
+```
+
+```python JSON columns
+cols = view.to_columns() # column-oriented dict
+```
+
+```python CSV
+csv_str = view.to_csv()
+```
+
+```python pandas DataFrame
+df = view.to_df()
+```
+
+</CodeGroup>
+
+## Pandas index handling
+
+When a `pandas.DataFrame` without an explicit index is passed to `client.table()`, Perspective adds an integer column named `"index"`. To use the DataFrame's own index as the Perspective primary key, call `set_index()` first and then pass `index="index"`:
+
+```python
+data = data.set_index("datetime")
+table = client.table(data, index="index")
+```
+
+## Datetime and timezone handling
+
+Datetime strings without an explicit timezone offset are interpreted as UTC. Strings with an offset (e.g. `+05:00`) are converted to UTC before storage. All datetime values are stored and output as milliseconds since the Unix epoch.
+
+<Note>
+  Naive Python `datetime` objects (no `tzinfo`) are treated as UTC. Attach a `tzinfo` if you need offset-aware semantics.
+</Note>

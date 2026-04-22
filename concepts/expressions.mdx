@@ -1,0 +1,197 @@
+---
+title: "Expression columns with the ExprTK language"
+description: "Define computed columns in Perspective using the ExprTK expression language. Supports arithmetic, string, date, and conditional functions."
+keywords: ["expressions", "ExprTK", "computed columns", "formula", "arithmetic", "string functions", "date functions"]
+---
+
+Perspective lets you define computed columns directly inside a `View` configuration using an embedded expression language based on [ExprTK](https://github.com/ArashPartow/exprtk). Expression columns behave like any other column in the `View`: they can be sorted, filtered, grouped, or pivoted without modifying the underlying `Table`. Expressions are defined per-`View`, recalculated automatically when the `Table` updates, and disposed of when the `View` is deleted. They are the right tool when you need a derived metric — a ratio, a reformatted string, a bucketed date — without altering your source data.
+
+## How expressions work
+
+The `expressions` config option is a dictionary mapping a display name to an expression string. Column names from the parent `Table` are referenced by wrapping them in **double quotes** (`"ColumnName"`). Literal strings use single quotes. Expressions are strongly typed: each sub-expression has a fixed type, and most operators require matching types on both sides.
+
+<Tabs>
+  <Tab title="JavaScript">
+    ```javascript
+    const view = await table.view({
+        expressions: {
+            "Profit Ratio": '"Profit" / "Sales"',
+            "Region Upper": 'upper("Region")',
+            "Ship Week":    'bucket("Ship Date", \'W\')',
+        },
+    });
+    ```
+  </Tab>
+  <Tab title="Python">
+    ```python
+    view = table.view(
+        expressions={
+            "Profit Ratio": '"Profit" / "Sales"',
+            "Region Upper": 'upper("Region")',
+            "Ship Week":    "bucket(\"Ship Date\", 'W')",
+        }
+    )
+    ```
+  </Tab>
+  <Tab title="Rust">
+    ```rust
+    use std::collections::HashMap;
+    let view = table.view(Some(ViewConfigUpdate {
+        expressions: Some(Expressions([
+            ("Profit Ratio".into(), "\"Profit\" / \"Sales\"".into()),
+            ("Region Upper".into(), "upper(\"Region\")".into()),
+        ].into_iter().collect())),
+        ..ViewConfigUpdate::default()
+    })).await?;
+    ```
+  </Tab>
+</Tabs>
+
+<Tip>
+  You can validate expressions before creating a `View` using `table.validate_expressions({ expr: "..." })`. The result includes an `expression_schema` for valid expressions and an `errors` map for invalid ones.
+</Tip>
+
+## Type conversion functions
+
+Perspective does not implicitly coerce types. Use these functions to convert between types explicitly before mixing them in an expression.
+
+| Function | Output type | Description |
+|---|---|---|
+| `to_string(x)` | `string` | Convert any value to its string representation |
+| `to_integer(x)` | `integer` | Parse to integer; returns `null` if not parsable |
+| `to_float(x)` | `float` | Parse to float; returns `null` if not parsable |
+| `to_boolean(x)` | `boolean` | Truthy/falsy coercion |
+| `integer(x)` | `integer` | Alias for `to_integer(x)` |
+| `float(x)` | `float` | Alias for `to_float(x)` |
+| `datetime(ms)` | `datetime` | Construct a `datetime` from a POSIX millisecond timestamp |
+| `date(y, m, d)` | `date` | Construct a `date` from year, month, and day integers |
+
+Internally, `datetime` values are stored as milliseconds since the Unix epoch. Converting a `datetime` column to `float` yields that millisecond value. This is how you do date arithmetic — convert to float, add/subtract millisecond offsets, then convert back.
+
+### Example: offset a date by 7 days
+
+```
+// Due Date
+datetime(float("Shipped Date") + 604800000)
+```
+
+This takes `"Shipped Date"`, converts it to its epoch-millisecond float, adds 7 days worth of milliseconds (7 × 24 × 60 × 60 × 1000 = 604 800 000), and converts the result back to a `datetime`.
+
+## Operators
+
+| Operator | Description |
+|---|---|
+| `+`, `-`, `*`, `/` | Arithmetic |
+| `%` | Modulo |
+| `==`, `!=`, `<`, `>`, `<=`, `>=` | Comparison |
+| `and`, `or`, `not` | Logical |
+| `if ... else ...` | Conditional |
+
+### OR filter workaround
+
+Because the `filter` config option joins conditions with `AND`, use an expression with `or` to simulate `OR` filter logic:
+
+```
+// Include Furniture OR Office Supplies
+if ("Category" == 'Furniture' or "Category" == 'Office Supplies') { 1 } else { 0 }
+```
+
+Then filter on the expression column: `[["Include", "==", 1]]`.
+
+## Numeric functions
+
+ExprTK provides a comprehensive set of numeric functions. All accept `integer` or `float` arguments unless noted.
+
+| Function | Description |
+|---|---|
+| `abs(x)` | Absolute value |
+| `ceil(x)` | Ceiling (round up) |
+| `floor(x)` | Floor (round down) |
+| `round(x)` | Round to nearest integer |
+| `exp(x)` | Natural exponential *e*^x |
+| `log(x)` | Natural logarithm |
+| `log10(x)` | Base-10 logarithm |
+| `sqrt(x)` | Square root |
+| `min(a, b, ...)` | Minimum of inputs |
+| `max(a, b, ...)` | Maximum of inputs |
+| `pow(base, exp)` | Exponentiation |
+| `clamp(low, x, high)` | Clamp `x` between `low` and `high` |
+| `inrange(low, x, high)` | `true` if `low ≤ x ≤ high` |
+| `sin(x)`, `cos(x)`, `tan(x)` | Trigonometric functions |
+| `asin(x)`, `acos(x)`, `atan(x)` | Inverse trigonometric functions |
+
+## String functions
+
+| Function | Description |
+|---|---|
+| `concat(a, b, ...)` | Concatenate strings |
+| `upper(s)` | Convert to uppercase |
+| `lower(s)` | Convert to lowercase |
+| `length(s)` | String length in characters |
+| `contains(s, substr)` | `true` if `s` contains `substr` |
+| `match(s, pattern)` | `true` if regex partially matches `s` |
+| `match_all(s, pattern)` | `true` if regex fully matches `s` |
+| `search(s, pattern)` | Returns the first capturing group match |
+| `indexof(s, pattern)` | Start index of first regex match |
+| `substring(s, start, end)` | Substring from `start` (inclusive) to `end` (exclusive) |
+| `replace(s, repl, pattern)` | Replace first regex match with `repl` |
+| `replace_all(s, repl, pattern)` | Replace all regex matches with `repl` |
+| `order(col, 'B', 'C', 'A')` | Apply a custom sort order to a string column |
+
+### Example: extract a domain from an email
+
+```
+search("Email", '@(.+)$')
+```
+
+## Date and datetime functions
+
+| Function | Description |
+|---|---|
+| `today()` | Current date |
+| `now()` | Current datetime |
+| `date(year, month, day)` | Construct a `date` |
+| `datetime(ms)` | Construct a `datetime` from a millisecond timestamp |
+| `hour_of_day(dt)` | Hour component, 0–23 |
+| `day_of_week(dt)` | Day of the week as a string (e.g., `"Monday"`) |
+| `month_of_year(dt)` | Month of the year as a string (e.g., `"January"`) |
+| `bucket(dt, unit)` | Truncate datetime to a time bucket |
+
+`bucket` supports the following units for datetime columns: `'s'` (second), `'m'` (minute), `'h'` (hour), `'D'` (day), `'W'` (week), `'M'` (month), `'Y'` (year). For numeric columns, `bucket("Price", 10)` rounds values down to the nearest multiple of 10.
+
+### Example: group orders by week
+
+```
+// Order Week
+bucket("Order Date", 'W')
+```
+
+## Other functions
+
+| Function | Description |
+|---|---|
+| `is_null(x)` | `true` if the value is null |
+| `is_not_null(x)` | `true` if the value is not null |
+| `percent_of(a, b)` | `a` as a percentage of `b` (equivalent to `(a / b) * 100`) |
+| `inrange(low, val, high)` | `true` if `low ≤ val ≤ high` |
+| `random()` | Random float between 0.0 and 1.0 |
+| `col(name)` | Look up a column by string name at runtime |
+| `vlookup(col, key)` | Look up a value in another column by row key |
+
+### Example: profit ratio percentage
+
+```
+// Profit %
+percent_of("Profit", "Sales")
+```
+
+### Example: null-safe division
+
+```
+// Safe Ratio
+if (is_not_null("Sales") and "Sales" != 0) {
+    "Profit" / "Sales"
+} else {
+    0
+}
+```

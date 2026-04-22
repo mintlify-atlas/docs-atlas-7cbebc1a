@@ -1,0 +1,353 @@
+---
+title: "<perspective-viewer> Web Component API"
+description: "API reference for the <perspective-viewer> Web Component: attributes, methods, events, and ViewerConfig for save/restore operations."
+keywords: ["perspective-viewer", "web component", "javascript", "api", "viewer", "plugin"]
+---
+
+`<perspective-viewer>` is a fully self-contained Web Component that wraps the Perspective engine with an interactive graphical UI. Drop it into any HTML page, bind a `Table`, and users get drag-and-drop pivoting, filtering, sorting, multiple visualization plugins, and a theme system — all without writing any application code. The component's entire configuration can be serialized and restored programmatically via `save()` and `restore()`, making it straightforward to persist dashboard state to a database or URL parameter.
+
+---
+
+## Installation
+
+```bash
+npm install @perspective-dev/client @perspective-dev/viewer
+```
+
+```javascript
+import perspective from "@perspective-dev/client";
+import "@perspective-dev/viewer";
+
+const worker = await perspective.worker();
+const table = await worker.table(data);
+
+const viewer = document.querySelector("perspective-viewer");
+await viewer.load(table);
+```
+
+---
+
+## HTML attributes
+
+Attributes can be set in HTML markup or via JavaScript property assignment. When set before the component initializes, they define the starting configuration. When set after `load()` is called, they trigger a live update of the view.
+
+| Attribute | Type | Description |
+|-----------|------|-------------|
+| `columns` | `string` (JSON array) | Columns to display, e.g. `'["Sales","Profit"]'` |
+| `group-by` | `string` (JSON array) | Row pivot columns, e.g. `'["Region"]'` |
+| `split-by` | `string` (JSON array) | Column pivot columns |
+| `sort` | `string` (JSON array of pairs) | Sort order, e.g. `'[["Sales","desc"]]'` |
+| `filter` | `string` (JSON array of triples) | Filter conditions |
+| `plugin` | `string` | Active plugin name, e.g. `"Datagrid"` or `"X Bar"` |
+| `theme` | `string` | Theme name, e.g. `"Pro Light"` or `"Pro Dark"` |
+| `settings` | `boolean` (presence) | Whether the config panel is open |
+
+```html
+<perspective-viewer
+  columns='["Sales", "Profit"]'
+  group-by='["Region"]'
+  sort='[["Sales", "desc"]]'
+  plugin="X Bar"
+  theme="Pro Light">
+</perspective-viewer>
+```
+
+---
+
+## JavaScript properties
+
+The same fields are available as camelCase JavaScript properties on the DOM element. Assigning a property triggers an immediate re-render.
+
+```javascript
+const viewer = document.querySelector("perspective-viewer");
+
+viewer.columns = ["Sales", "Profit"];
+viewer.groupBy = ["Region"];
+viewer.sort = [["Sales", "desc"]];
+viewer.plugin = "Datagrid";
+viewer.theme = "Pro Dark";
+viewer.settings = true;
+```
+
+---
+
+## Methods
+
+---
+
+### `viewer.load(table)`
+
+Binds a `Table` to the viewer and renders it using the current configuration (or the default for the active plugin).
+
+```javascript
+const table = await worker.table(data);
+await viewer.load(table);
+```
+
+<ParamField path="table" type="Table | Promise<Table>" required>
+  The `Table` instance (or a promise resolving to one) to visualize.
+</ParamField>
+
+<ResponseField name="returns" type="Promise<void>">
+  Resolves once the initial render is complete.
+</ResponseField>
+
+---
+
+### `viewer.restore(config)`
+
+Applies a `ViewerConfig` to the viewer. Only fields present in the object are updated; omitted fields keep their current value. Pass `undefined` for a field to explicitly reset it to its default.
+
+```javascript
+// Set plugin and columns together (renders once)
+await viewer.restore({ plugin: "X Bar", columns: ["Sales"] });
+
+// Open the config panel
+await viewer.restore({ settings: true });
+
+// Add a filter without clearing the sort
+await viewer.restore({ filter: [["Sales", "<", 1000]] });
+
+// Reset just the filter
+await viewer.restore({ filter: undefined });
+```
+
+<ParamField path="config" type="ViewerConfig" required>
+  A partial or complete `ViewerConfig` object. See [ViewerConfig](#viewerconfig-object) below.
+</ParamField>
+
+<ResponseField name="returns" type="Promise<void>">
+  Resolves once the viewer has re-rendered.
+</ResponseField>
+
+---
+
+### `viewer.save()`
+
+Serializes the viewer's current configuration to a plain JavaScript object. The returned token is safe to `JSON.stringify` and store. You can pass it back to `restore()` on any viewer bound to a table with the same schema.
+
+```javascript
+const config = await viewer.save();
+// {
+//   plugin: "Datagrid",
+//   columns: ["Sales", "Profit"],
+//   group_by: ["Region"],
+//   sort: [["Sales", "desc"]],
+//   settings: false,
+//   ...
+// }
+localStorage.setItem("dashboard_state", JSON.stringify(config));
+```
+
+<ResponseField name="returns" type="Promise<ViewerConfig>">
+  The complete current configuration, including default values for all fields.
+</ResponseField>
+
+<Warning>
+  Do not pass a `JSON.stringify`-ed token to `restore()`. Only pass the raw object or an `ArrayBuffer`/base64 token from `save("arraybuffer")` / `save("string")`.
+</Warning>
+
+---
+
+### `viewer.reset(all?)`
+
+Resets the viewer configuration to its data-relative defaults. By default this preserves expressions; pass `true` to reset those too.
+
+```javascript
+await viewer.reset();       // Preserves expressions
+await viewer.reset(true);   // Resets everything including expressions
+```
+
+<ParamField path="all" type="boolean" default="false">
+  When `true`, expressions are also reset along with all other configuration.
+</ParamField>
+
+<ResponseField name="returns" type="Promise<void>" />
+
+---
+
+### `viewer.flush()`
+
+Returns a promise that resolves only after all pending UI updates have completed. Useful in tests or when you need to read the DOM state after a programmatic change.
+
+```javascript
+viewer.columns = ["Sales"];
+await viewer.flush(); // Wait for re-render
+const rendered = viewer.querySelector("perspective-viewer-datagrid");
+```
+
+<ResponseField name="returns" type="Promise<void>" />
+
+---
+
+### `viewer.getTable()`
+
+Returns the `Table` currently bound to this viewer.
+
+```javascript
+const table = await viewer.getTable();
+await table.update(newRows);
+```
+
+<ResponseField name="returns" type="Promise<Table>">
+  The bound `Table`, or `null` if no table has been loaded.
+</ResponseField>
+
+---
+
+### `viewer.export(format)`
+
+Exports the current rendered view to the specified format and triggers a download (or returns data, depending on the format).
+
+```javascript
+await viewer.export("csv");   // Downloads as CSV
+await viewer.export("png");   // Downloads as PNG image
+await viewer.export("arrow"); // Downloads as Arrow file
+```
+
+<ParamField path="format" type='"csv" | "arrow" | "json" | "html" | "png"' required>
+  The export format.
+</ParamField>
+
+<ResponseField name="returns" type="Promise<void>" />
+
+---
+
+### `viewer.delete()`
+
+Frees all resources associated with this viewer element, including its derived `View`. Call this before removing the element from the DOM to prevent memory leaks.
+
+```javascript
+await viewer.delete();
+element.remove();
+```
+
+<ResponseField name="returns" type="Promise<void>" />
+
+---
+
+## Events
+
+`<perspective-viewer>` dispatches standard DOM `CustomEvent`s in addition to normal HTML element events. Listen with `addEventListener`.
+
+---
+
+### `perspective-click`
+
+Fired when the user clicks a row or cell in the active plugin. The `event.detail` object describes the clicked data point.
+
+```javascript
+viewer.addEventListener("perspective-click", (event) => {
+  const { config, column_names, row } = event.detail;
+
+  // `config` contains a filter that isolates this data point
+  // Use it to drill down in another viewer:
+  otherViewer.restore(config);
+
+  console.log("Clicked columns:", column_names);
+  console.log("Row data:", row);
+});
+```
+
+<ResponseField name="event.detail.config" type="ViewerConfig">
+  A config object containing a `filter` that isolates the clicked data point. Apply it to another viewer with `restore()`.
+</ResponseField>
+<ResponseField name="event.detail.column_names" type="string[]">
+  The column names corresponding to the clicked cell.
+</ResponseField>
+<ResponseField name="event.detail.row" type="object">
+  The full row data for the clicked row.
+</ResponseField>
+
+---
+
+### `perspective-select`
+
+Fired when a row is selected (plugin-dependent behavior). Detail structure mirrors `perspective-click`.
+
+```javascript
+viewer.addEventListener("perspective-select", (event) => {
+  console.log("Selected row:", event.detail.row);
+});
+```
+
+---
+
+### `perspective-config-update`
+
+Fired whenever the viewer's configuration changes — both from user interaction in the UI and from programmatic calls to `restore()`.
+
+```javascript
+viewer.addEventListener("perspective-config-update", async () => {
+  const config = await viewer.save();
+  localStorage.setItem("last_config", JSON.stringify(config));
+});
+```
+
+---
+
+## ViewerConfig object
+
+`ViewerConfig` is the shape of the object returned by `save()` and accepted by `restore()`. It is a superset of `ViewConfig` (the query configuration) with additional viewer-level fields.
+
+<ResponseField name="plugin" type="string">
+  The active visualization plugin name. Example: `"Datagrid"`, `"X Bar"`, `"X/Y Scatter"`, `"Heatmap"`, `"Treemap"`, `"Sunburst"`.
+</ResponseField>
+
+<ResponseField name="columns" type="string[]">
+  Column names to display.
+</ResponseField>
+
+<ResponseField name="group_by" type="string[]">
+  Row pivot (group-by) column names.
+</ResponseField>
+
+<ResponseField name="split_by" type="string[]">
+  Column pivot (split-by) column names.
+</ResponseField>
+
+<ResponseField name="sort" type="[string, string][]">
+  Sort order as `[column, direction]` pairs.
+</ResponseField>
+
+<ResponseField name="filter" type="[string, string, any][]">
+  Filter conditions as `[column, operator, value]` triples.
+</ResponseField>
+
+<ResponseField name="expressions" type="{ [name: string]: string }">
+  Named computed columns mapping alias → expression string.
+</ResponseField>
+
+<ResponseField name="aggregates" type="{ [column: string]: string }">
+  Per-column aggregate function overrides.
+</ResponseField>
+
+<ResponseField name="theme" type="string">
+  Theme name, e.g. `"Pro Light"` or `"Pro Dark"`.
+</ResponseField>
+
+<ResponseField name="settings" type="boolean">
+  Whether the configuration panel is visible.
+</ResponseField>
+
+---
+
+## Plugin packages
+
+Install plugin packages alongside `@perspective-dev/viewer` to add additional visualization types. Each package self-registers when imported.
+
+| Package | Provides |
+|---------|----------|
+| `@perspective-dev/viewer-datagrid` | High-performance virtual grid with inline sparklines, custom renderers, and editable cells |
+| `@perspective-dev/viewer-d3fc` | Chart suite: Bar, X/Y Line, X/Y Scatter, Heatmap, Treemap, Sunburst, OHLC, Candlestick |
+| `@perspective-dev/viewer-openlayers` | Map / geographic visualization plugin |
+
+```javascript
+import "@perspective-dev/viewer";
+import "@perspective-dev/viewer-datagrid";
+import "@perspective-dev/viewer-d3fc";
+```
+
+<Note>
+  All `@perspective-dev/viewer-*` plugin packages must be imported after `@perspective-dev/viewer`. They self-register their plugin names (e.g. `"Datagrid"`, `"X Bar"`) with the viewer on import.
+</Note>

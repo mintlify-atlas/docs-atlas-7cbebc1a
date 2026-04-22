@@ -1,0 +1,279 @@
+---
+title: "Table: Perspective's columnar data store"
+description: "The Table is Perspective's core data structure — a strongly typed columnar frame that supports streaming updates, indexed rows, and Apache Arrow."
+keywords: ["Table", "schema", "columnar", "Apache Arrow", "streaming", "update", "index"]
+---
+
+A `Table` is Perspective's fundamental data structure: a strongly typed columnar data frame analogous to a Pandas `DataFrame` or an Apache Arrow table. Every column has a unique name, a single fixed type, and the same number of rows as every other column in the `Table` — though individual cells may be `null` to represent missing values. The schema of a `Table` is **immutable after creation**: column names and data types cannot be changed, and columns cannot be added or removed. Despite this immutability, a `Table` is a live, append-and-update-capable store — you can stream new rows, update rows in-place, or remove rows entirely after construction.
+
+## Schema and column types
+
+Perspective's type system maps to six column types. When you pass data to `client.table()`, the schema is either inferred from the data, inherited from an Arrow file, or explicitly declared by passing a schema dictionary.
+
+| Type | Description |
+|---|---|
+| `string` | UTF-8 text |
+| `integer` | 32-bit signed integer |
+| `float` | 64-bit double-precision float |
+| `boolean` | `true` / `false` |
+| `date` | Calendar date (year, month, day) |
+| `datetime` | Millisecond-precision timestamp (UTC) |
+
+<Note>
+  The `date` and `datetime` types have no native JSON representation. To load date/datetime columns from JSON, first construct the `Table` with an explicit schema, then call `update()` with the JSON payload. Perspective will coerce integer millisecond timestamps or ISO 8601 strings into the correct type.
+</Note>
+
+### Type inference
+
+When you pass CSV or JSON to `client.table()`, Perspective infers column types automatically. If the inference produces an undesired type — for example, a column intended as a `string` is inferred as `datetime` — create the `Table` with an explicit schema instead. Arrow input bypasses inference entirely and inherits the schema from the Arrow file.
+
+After a `Table` is created, `update()` calls apply **type coercion** rather than re-inference: a numeric literal `1234` passed to a known `string` column is stored as the string `"1234"`, not the integer `1234`.
+
+### Constructing from a schema
+
+<Tabs>
+  <Tab title="JavaScript">
+    ```javascript
+    const schema = {
+        x: "integer",
+        y: "string",
+        z: "boolean",
+    };
+
+    const worker = await perspective.worker();
+    const table = await worker.table(schema);
+    ```
+  </Tab>
+  <Tab title="Python">
+    ```python
+    schema = {
+        "x": "integer",
+        "y": "string",
+        "z": "boolean",
+    }
+
+    table = perspective.Table(schema)
+    ```
+  </Tab>
+  <Tab title="Rust">
+    ```rust
+    let data = TableData::Schema(vec![
+        ("x".to_string(), ColumnType::INTEGER),
+        ("y".to_string(), ColumnType::STRING),
+        ("z".to_string(), ColumnType::BOOL),
+    ]);
+    let options = TableInitOptions::default();
+    let table = client.table(data.into(), options).await?;
+    ```
+  </Tab>
+</Tabs>
+
+## Loading data
+
+`client.table()` accepts four formats. Python additionally accepts `pyarrow.Table`, `polars.DataFrame`, and `pandas.DataFrame` objects directly.
+
+### Apache Arrow
+
+The most efficient ingestion path. Arrow is self-describing (no type inference needed) and maps directly onto Perspective's internal columnar storage with minimal copying.
+
+<Tabs>
+  <Tab title="JavaScript">
+    ```javascript
+    const resp = await fetch(
+        "https://cdn.jsdelivr.net/npm/superstore-arrow/superstore.lz4.arrow"
+    );
+    const arrow = await resp.arrayBuffer();
+    const table = await worker.table(arrow);
+    ```
+  </Tab>
+  <Tab title="Python">
+    ```python
+    import pyarrow as pa
+
+    arrow_table = pa.ipc.open_file("superstore.arrow").read_all()
+    table = perspective.Table(arrow_table)
+    ```
+  </Tab>
+  <Tab title="Rust">
+    ```rust
+    let arrow_bytes = std::fs::read("superstore.arrow")?;
+    let data = TableData::Update(UpdateData::Arrow(arrow_bytes.into()));
+    let table = client.table(data, TableInitOptions::default()).await?;
+    ```
+  </Tab>
+</Tabs>
+
+### CSV
+
+Perspective uses Apache Arrow's CSV parser and inherits its type inference logic.
+
+<Tabs>
+  <Tab title="JavaScript">
+    ```javascript
+    const csv = `a,b,c\n1,true,hello\n2,false,world`;
+    const table = await worker.table(csv);
+    ```
+  </Tab>
+  <Tab title="Python">
+    ```python
+    csv = "a,b,c\n1,True,hello\n2,False,world"
+    table = perspective.Table(csv)
+    ```
+  </Tab>
+</Tabs>
+
+### Row-oriented JSON
+
+An array of objects — each object is one row. Column types are inferred from the values.
+
+<Tabs>
+  <Tab title="JavaScript">
+    ```javascript
+    const data = [
+        { a: 86, b: false, c: "words" },
+        { a: 0,  b: true,  c: "" },
+        { a: 12345, b: false, c: "here" },
+    ];
+    const table = await worker.table(data);
+    ```
+  </Tab>
+  <Tab title="Python">
+    ```python
+    data = [
+        {"a": 86,    "b": False, "c": "words"},
+        {"a": 0,     "b": True,  "c": ""},
+        {"a": 12345, "b": False, "c": "here"},
+    ]
+    table = perspective.Table(data)
+    ```
+  </Tab>
+</Tabs>
+
+### Column-oriented JSON
+
+An object of arrays — each key is a column name. Often more compact than row-oriented JSON for large datasets.
+
+<Tabs>
+  <Tab title="JavaScript">
+    ```javascript
+    const data = {
+        a: [86, 0, 12345],
+        b: [false, true, false],
+        c: ["words", "", "here"],
+    };
+    const table = await worker.table(data);
+    ```
+  </Tab>
+  <Tab title="Python">
+    ```python
+    data = {
+        "a": [86, 0, 12345],
+        "b": [False, True, False],
+        "c": ["words", "", "here"],
+    }
+    table = perspective.Table(data)
+    ```
+  </Tab>
+</Tabs>
+
+## Table initialization options
+
+`client.table()` accepts an options object alongside the data.
+
+<ParamField path="index" type="string">
+  The name of a column to use as the primary key. Enables in-place row updates and row removal by key. Cannot be combined with `limit`. Any column type is valid as an index.
+</ParamField>
+
+<ParamField path="limit" type="number">
+  Maximum number of rows the `Table` may hold. When an `update()` would push the row count above this value, the oldest rows are overwritten in a circular buffer. Cannot be combined with `index`.
+</ParamField>
+
+<Tabs>
+  <Tab title="JavaScript">
+    ```javascript
+    // Indexed table — rows with matching "id" are updated in-place
+    const indexed_table = await worker.table(data, { index: "id" });
+
+    // Limited table — oldest rows are overwritten once the limit is reached
+    const limited_table = await worker.table(data, { limit: 1000 });
+    ```
+  </Tab>
+  <Tab title="Python">
+    ```python
+    # Indexed table
+    indexed_table = perspective.Table(data, index="id")
+
+    # Limited table
+    limited_table = perspective.Table(data, limit=1000)
+    ```
+  </Tab>
+</Tabs>
+
+## Streaming updates with `update()` and `remove()`
+
+`Table.update()` accepts the same formats as `client.table()` (except schemas). Without an index, new data is appended. With an index, rows whose key matches an existing row are updated in-place; non-matching rows are appended.
+
+<Tabs>
+  <Tab title="JavaScript">
+    ```javascript
+    // Append rows
+    table.update([{ a: 1, b: "new row" }]);
+
+    // In-place update on indexed table (only matching id columns change)
+    indexed_table.update({ id: [1, 4], name: ["x", "y"] });
+
+    // Null/missing columns are preserved
+    table.update([{ x: 3, y: null }]); // z column is unchanged
+    ```
+  </Tab>
+  <Tab title="Python">
+    ```python
+    # Append rows
+    table.update([{"a": 1, "b": "new row"}])
+
+    # In-place update on indexed table
+    indexed_table.update({"id": [1, 4], "name": ["x", "y"]})
+
+    # Null/missing columns are preserved
+    table.update([{"x": 3, "y": None}])  # z column is unchanged
+    ```
+  </Tab>
+</Tabs>
+
+`Table.remove()` deletes rows by primary key value. It requires the `Table` to have an `index` set.
+
+<Tabs>
+  <Tab title="JavaScript">
+    ```javascript
+    indexed_table.remove([1, 4]);
+    ```
+  </Tab>
+  <Tab title="Python">
+    ```python
+    indexed_table.remove([1, 4])
+    ```
+  </Tab>
+</Tabs>
+
+## Replacing all data with `clear()` and `replace()`
+
+`clear()` removes all rows from the `Table` while keeping its schema intact. `replace()` atomically clears the `Table` and loads a new dataset conforming to the existing schema.
+
+<Tabs>
+  <Tab title="JavaScript">
+    ```javascript
+    table.clear();         // remove all rows
+    table.replace(json);   // clear + load new dataset
+    ```
+  </Tab>
+  <Tab title="Python">
+    ```python
+    table.clear()          # remove all rows
+    table.replace(df)      # clear + load new dataset
+    ```
+  </Tab>
+</Tabs>
+
+<Tip>
+  Use `replace()` when you receive a full snapshot from a data source and want to swap the entire dataset atomically. All `View`s derived from the `Table` will update in a single conflation window, so listeners see a consistent state.
+</Tip>

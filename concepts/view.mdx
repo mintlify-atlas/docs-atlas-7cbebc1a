@@ -1,0 +1,356 @@
+---
+title: "View: querying and serializing Table data"
+description: "A View is Perspective's query interface — create one from a Table to filter, group, pivot, and serialize data. Views are live and reactive."
+keywords: ["View", "query", "pivot", "filter", "group_by", "split_by", "sort", "expressions", "serialization"]
+---
+
+A `View` is Perspective's primary query and serialization interface. You create one from an existing `Table` by calling `table.view(config)`, passing an optional configuration object that defines how the data should be grouped, filtered, sorted, and projected. The configuration is **immutable** — to change query parameters you create a new `View` on the same `Table`. However, each `View` is **live**: when the underlying `Table` is updated, the `View` automatically recalculates all aggregates, pivots, filters, and sorts within a conflation window, and notifies any registered callbacks. A single `Table` can power any number of concurrent `View`s without duplicating data.
+
+## View lifecycle
+
+<Tabs>
+  <Tab title="JavaScript">
+    ```javascript
+    const table = await perspective.worker().then(w => w.table({
+        id:   [1, 2, 3, 4],
+        name: ["a", "b", "c", "d"],
+    }));
+
+    const view = await table.view({ columns: ["name"] });
+    const json = await view.to_json();
+    await view.delete();
+    ```
+  </Tab>
+  <Tab title="Python">
+    ```python
+    table = perspective.Table({
+        "id":   [1, 2, 3, 4],
+        "name": ["a", "b", "c", "d"],
+    })
+
+    view = table.view(columns=["name"])
+    arrow = view.to_arrow()
+    view.delete()
+    ```
+  </Tab>
+  <Tab title="Rust">
+    ```rust
+    let opts = TableInitOptions::default();
+    let data = TableData::Update(UpdateData::Csv("x,y\n1,2\n3,4".into()));
+    let table = client.table(data, opts).await?;
+
+    let view = table.view(None).await?;
+    let arrow = view.to_arrow().await?;
+    view.delete().await?;
+    ```
+  </Tab>
+</Tabs>
+
+<Note>
+  Always call `view.delete()` when a `View` is no longer needed. Views hold references to the parent `Table` and to any update callbacks, so failing to delete them causes memory leaks.
+</Note>
+
+## Grouping and pivots
+
+### `group_by` — row aggregation
+
+`group_by` groups the dataset by the unique values of each specified column, analogous to SQL `GROUP BY`. Groups are hierarchical: `["State", "City"]` nests cities inside states. Each group row shows the aggregate of all rows belonging to that group.
+
+<Tabs>
+  <Tab title="JavaScript">
+    ```javascript
+    const view = await table.view({
+        group_by: ["Region", "Country"],
+        aggregates: { Sales: "sum" },
+    });
+    ```
+  </Tab>
+  <Tab title="Python">
+    ```python
+    view = table.view(
+        group_by=["Region", "Country"],
+        aggregates={"Sales": "sum"},
+    )
+    ```
+  </Tab>
+  <Tab title="Rust">
+    ```rust
+    use std::collections::HashMap;
+    let view = table.view(Some(ViewConfigUpdate {
+        group_by: Some(vec!["Region".into(), "Country".into()]),
+        aggregates: Some(HashMap::from([("Sales".into(), "sum".into())])),
+        ..ViewConfigUpdate::default()
+    })).await?;
+    ```
+  </Tab>
+</Tabs>
+
+Default aggregates: `"sum"` for `integer` and `float` columns; `"count"` for all other types. Override with the `aggregates` map.
+
+### `split_by` — column pivoting
+
+`split_by` creates a new column for each unique value in the specified column(s). Unlike `group_by`, the underlying rows are not aggregated — the dataset is fanned out horizontally.
+
+<Tabs>
+  <Tab title="JavaScript">
+    ```javascript
+    const view = await table.view({ split_by: ["Category"] });
+    ```
+  </Tab>
+  <Tab title="Python">
+    ```python
+    view = table.view(split_by=["Category"])
+    ```
+  </Tab>
+  <Tab title="Rust">
+    ```rust
+    let view = table.view(Some(ViewConfigUpdate {
+        split_by: Some(vec!["Category".into()]),
+        ..ViewConfigUpdate::default()
+    })).await?;
+    ```
+  </Tab>
+</Tabs>
+
+## Sorting
+
+The `sort` property orders the result set, analogous to SQL `ORDER BY`. Provide an array of `[column, direction]` pairs. When `split_by` is active, the `"col asc"` and `"col desc"` directions order the pivot column groups themselves.
+
+| Direction | Behavior |
+|---|---|
+| `"asc"` | Ascending |
+| `"desc"` | Descending |
+| `"asc abs"` | Ascending by absolute value |
+| `"desc abs"` | Descending by absolute value |
+| `"col asc"` | Ascending pivot column groups (requires `split_by`) |
+| `"col desc"` | Descending pivot column groups (requires `split_by`) |
+
+<Tabs>
+  <Tab title="JavaScript">
+    ```javascript
+    const view = await table.view({
+        sort: [["Sales", "desc"], ["Region", "asc"]],
+    });
+    ```
+  </Tab>
+  <Tab title="Python">
+    ```python
+    view = table.view(sort=[["Sales", "desc"], ["Region", "asc"]])
+    ```
+  </Tab>
+  <Tab title="Rust">
+    ```rust
+    let view = table.view(Some(ViewConfigUpdate {
+        sort: Some(vec![
+            Sort("Sales".into(), SortDir::Desc),
+            Sort("Region".into(), SortDir::Asc),
+        ]),
+        ..ViewConfigUpdate::default()
+    })).await?;
+    ```
+  </Tab>
+</Tabs>
+
+## Filtering
+
+The `filter` property restricts which rows appear in the result, analogous to SQL `WHERE`. Filters are arrays of `[column, operator, value]` triples. Multiple filters are joined with `AND` by default; set `filter_op: "or"` to join with `OR`.
+
+Available operators by type:
+- **String**: `==`, `!=`, `>`, `>=`, `<`, `<=`, `begins with`, `contains`, `ends with`, `in`, `not in`, `is null`, `is not null`
+- **Numeric**: `==`, `!=`, `>`, `>=`, `<`, `<=`, `is null`, `is not null`
+- **Boolean**: `==`, `is null`, `is not null`
+- **Date/Datetime**: `==`, `!=`, `>`, `>=`, `<`, `<=`, `is null`, `is not null`
+
+<Tabs>
+  <Tab title="JavaScript">
+    ```javascript
+    const view = await table.view({
+        filter: [
+            ["Category", "in", ["Furniture", "Technology"]],
+            ["Sales", ">", 100],
+        ],
+    });
+    ```
+  </Tab>
+  <Tab title="Python">
+    ```python
+    view = table.view(filter=[
+        ["Category", "in", ["Furniture", "Technology"]],
+        ["Sales", ">", 100],
+    ])
+    ```
+  </Tab>
+  <Tab title="Rust">
+    ```rust
+    let view = table.view(Some(ViewConfigUpdate {
+        filter: Some(vec![
+            Filter::new("Category", "in", &["Furniture", "Technology"]),
+            Filter::new("Sales", ">", FilterTerm::Scalar(Scalar::Float(100.0))),
+        ]),
+        ..ViewConfigUpdate::default()
+    })).await?;
+    ```
+  </Tab>
+</Tabs>
+
+## Column selection
+
+The `columns` property specifies which columns appear in the output and in what order. Omit it to include all columns.
+
+<Tabs>
+  <Tab title="JavaScript">
+    ```javascript
+    const view = await table.view({ columns: ["Region", "Sales", "Profit"] });
+    ```
+  </Tab>
+  <Tab title="Python">
+    ```python
+    view = table.view(columns=["Region", "Sales", "Profit"])
+    ```
+  </Tab>
+  <Tab title="Rust">
+    ```rust
+    let view = table.view(Some(ViewConfigUpdate {
+        columns: Some(vec![
+            Some("Region".into()),
+            Some("Sales".into()),
+            Some("Profit".into()),
+        ]),
+        ..ViewConfigUpdate::default()
+    })).await?;
+    ```
+  </Tab>
+</Tabs>
+
+## Expressions
+
+The `expressions` property adds computed columns defined inline using the ExprTK expression language. Expression columns reference existing columns with double quotes and support arithmetic, string, date, and conditional operations.
+
+<Tabs>
+  <Tab title="JavaScript">
+    ```javascript
+    const view = await table.view({
+        expressions: {
+            "Profit Ratio": '"Profit" / "Sales"',
+        },
+    });
+    ```
+  </Tab>
+  <Tab title="Python">
+    ```python
+    view = table.view(
+        expressions={"Profit Ratio": '"Profit" / "Sales"'}
+    )
+    ```
+  </Tab>
+  <Tab title="Rust">
+    ```rust
+    let view = table.view(Some(ViewConfigUpdate {
+        expressions: Some(Expressions([
+            ("Profit Ratio", "\"Profit\" / \"Sales\"".into())
+        ].into_iter().collect())),
+        ..ViewConfigUpdate::default()
+    })).await?;
+    ```
+  </Tab>
+</Tabs>
+
+See [Expression columns](/concepts/expressions) for the full function and operator reference.
+
+## Serializing data
+
+A `View` provides several output formats. All serialization methods are asynchronous in JavaScript.
+
+<Tabs>
+  <Tab title="JavaScript">
+    ```javascript
+    // Apache Arrow binary (most efficient)
+    const arrow = await view.to_arrow();
+
+    // JSON array of row objects
+    const rows = await view.to_json();
+
+    // JSON object of column arrays
+    const cols = await view.to_columns();
+
+    // CSV string
+    const csv = await view.to_csv();
+    ```
+  </Tab>
+  <Tab title="Python">
+    ```python
+    # Apache Arrow binary
+    arrow = view.to_arrow()
+
+    # List of row dicts
+    rows = view.to_json()
+
+    # Dict of column lists
+    cols = view.to_columns()
+
+    # CSV string
+    csv = view.to_csv()
+    ```
+  </Tab>
+  <Tab title="Rust">
+    ```rust
+    let arrow = view.to_arrow().await?;
+    let json   = view.to_json().await?;
+    let csv    = view.to_csv().await?;
+    ```
+  </Tab>
+</Tabs>
+
+<Tip>
+  Prefer `to_arrow()` when piping data to another Perspective `Table` or to a downstream analytics system. Arrow preserves column types exactly and transfers with minimal overhead compared to JSON or CSV.
+</Tip>
+
+## Listening for updates with `on_update`
+
+Register a callback that fires whenever the parent `Table` updates and the `View` has been recalculated. Set `mode: "row"` to receive a delta Arrow buffer containing only the changed rows.
+
+<Tabs>
+  <Tab title="JavaScript">
+    ```javascript
+    const callback = (updated) => {
+        console.log("port:", updated.port_id);
+    };
+
+    view.on_update(callback, { mode: "row" });
+
+    // Stop listening
+    view.remove_update(callback);
+    ```
+  </Tab>
+  <Tab title="Python">
+    ```python
+    def on_update(port_id, delta):
+        print("port:", port_id)
+
+    view.on_update(on_update, mode="row")
+    view.remove_update(on_update)
+    ```
+  </Tab>
+</Tabs>
+
+## Cleaning up with `delete()`
+
+Call `view.delete()` when you are done with a `View`. This releases the internal query state and removes any `on_update` callbacks held by Perspective.
+
+<Tabs>
+  <Tab title="JavaScript">
+    ```javascript
+    await view.delete();
+    ```
+  </Tab>
+  <Tab title="Python">
+    ```python
+    view.delete()
+    ```
+  </Tab>
+  <Tab title="Rust">
+    ```rust
+    view.delete().await?;
+    ```
+  </Tab>
+</Tabs>

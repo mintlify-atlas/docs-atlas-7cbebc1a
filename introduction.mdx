@@ -1,0 +1,103 @@
+---
+title: "Perspective: Analytics for Large Streaming Datasets"
+description: "Perspective is a WebAssembly data visualization library for JavaScript, Python, and Rust. Build interactive dashboards from millions of streaming rows."
+---
+
+Perspective is an interactive analytics and data visualization component designed for large and streaming datasets. Built on a high-performance C++ query engine compiled to WebAssembly, it runs in the browser, on Node.js, in Python, and in Rust — enabling everything from embedded dashboards to real-time trading applications.
+
+<CardGroup cols={2}>
+  <Card title="JavaScript Quickstart" icon="js" href="/getting-started/javascript">
+    Install and display your first interactive chart in the browser or Node.js in minutes.
+  </Card>
+  <Card title="Python Quickstart" icon="python" href="/getting-started/python">
+    Load DataFrames and Arrow tables, serve data over WebSocket, and embed in JupyterLab.
+  </Card>
+  <Card title="Core Concepts" icon="book" href="/concepts/architecture">
+    Understand Tables, Views, and the three deployment architectures before you build.
+  </Card>
+  <Card title="API Reference" icon="code" href="/api/javascript/client">
+    Explore the full public API surface for JavaScript, Python, and Rust.
+  </Card>
+</CardGroup>
+
+## What you can build
+
+Perspective powers interactive analytics wherever your data lives:
+
+<CardGroup cols={2}>
+  <Card title="In-browser dashboards" icon="browser" href="/javascript/viewer">
+    The `<perspective-viewer>` Web Component runs entirely client-side via WebAssembly — no server required for small-to-medium datasets.
+  </Card>
+  <Card title="Real-time streaming" icon="signal-stream" href="/concepts/table">
+    Push incremental updates with `table.update()` and every connected View and viewer updates automatically.
+  </Card>
+  <Card title="Virtual database queries" icon="database" href="/concepts/virtual-servers">
+    Query DuckDB, ClickHouse, or a custom source directly — Perspective translates view configs to native SQL.
+  </Card>
+  <Card title="JupyterLab notebooks" icon="notebook" href="/python/jupyterlab">
+    Use `PerspectiveWidget` to explore DataFrames interactively with the full charting UI inside notebooks.
+  </Card>
+</CardGroup>
+
+## Get started in 3 steps
+
+<Steps>
+  <Step title="Install Perspective">
+    Choose your language. For JavaScript:
+    ```bash
+    npm install @perspective-dev/client @perspective-dev/viewer @perspective-dev/viewer-datagrid @perspective-dev/viewer-d3fc
+    ```
+    For Python:
+    ```bash
+    pip install perspective-python
+    ```
+    For Rust:
+    ```bash
+    cargo add perspective
+    ```
+  </Step>
+  <Step title="Create a Table">
+    Load data into a `Table` — the core columnar data store.
+    ```javascript
+    import perspective from "@perspective-dev/client";
+
+    const worker = await perspective.worker();
+    const table = await worker.table({
+      name: ["Alice", "Bob", "Carol"],
+      sales: [1200, 850, 2100],
+      region: ["West", "East", "West"],
+    });
+    ```
+  </Step>
+  <Step title="Visualize it">
+    Bind the table to a `<perspective-viewer>` for an interactive UI with 10+ chart types.
+    ```html
+    <perspective-viewer id="viewer"></perspective-viewer>
+    <script type="module">
+      import "@perspective-dev/viewer";
+      import "@perspective-dev/viewer-datagrid";
+      import "@perspective-dev/viewer-d3fc";
+
+      const viewer = document.getElementById("viewer");
+      await viewer.load(table);
+    </script>
+    ```
+  </Step>
+</Steps>
+
+## Key features
+
+- **WebAssembly engine** — C++ query engine compiled to WASM; runs in-browser with no backend dependency
+- **10+ chart types** — datagrid, line, bar, area, scatter, heatmap, treemap, sunburst, candlestick, map, and more
+- **Three deployment modes** — client-only, client/server replicated, or server-only for very large datasets
+- **Streaming updates** — `table.update()` propagates changes to all views and viewers in real time
+- **Virtual servers** — delegate queries to DuckDB, ClickHouse, Polars, or a custom engine
+- **Apache Arrow** — native read/write support for efficient columnar data exchange
+- **Expression language** — ExprTK-based computed columns with math, string, date, and conditional functions
+- **Reactive joins** — join two tables on a key column; the result updates as either source changes
+- **Multi-language** — identical API semantics across JavaScript, Python, and Rust
+- **JupyterLab widget** — `PerspectiveWidget` for interactive data exploration in notebooks
+
+<Tip>
+  New to Perspective? Start with the [JavaScript quickstart](/getting-started/javascript) or [Python quickstart](/getting-started/python) to get a working visualization in under 5 minutes.
+</Tip>

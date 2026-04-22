@@ -1,0 +1,225 @@
+---
+title: "Serving Perspective data over WebSocket"
+description: "Host a Perspective Server over WebSocket with tornado, aiohttp, or starlette. Connect JavaScript clients to Python-hosted Tables remotely."
+---
+
+`perspective-python` can act as a data server: a Python `Server` holds `Table` instances in memory, and browser clients connect over WebSocket to query and subscribe to those tables via `<perspective-viewer>`. Because all query execution happens server-side, this architecture supports datasets that are too large to ship to the browser, enables shared state across multiple viewers, and lets you stream live data with `table.update()` from any Python thread.
+
+## Architecture overview
+
+```
+Python process
+┌──────────────────────────────────────────┐
+│  perspective.Server                      │
+│    └── client.table(data, name="...")    │
+│                                          │
+│  WebSocket handler (Tornado / aiohttp /  │
+│  Starlette) exposes the Server           │
+└─────────────────┬────────────────────────┘
+                  │ WebSocket (ws://)
+┌─────────────────▼────────────────────────┐
+│  Browser                                 │
+│    perspective.websocket(url)            │
+│    websocket.open_table("...")           │
+│    viewer.load(table)                    │
+└──────────────────────────────────────────┘
+```
+
+The `name` you assign when creating a table on the server is the identifier used by `open_table()` on the JavaScript side. If you omit `name`, one is assigned randomly and you must discover it with `Client.get_hosted_table_names()`.
+
+## Tornado
+
+Tornado is the most common choice for synchronous or `asyncio`-based Perspective servers.
+
+<Steps>
+  <Step title="Install dependencies">
+    ```bash
+    pip install perspective-python tornado
+    ```
+  </Step>
+  <Step title="Create the server">
+    ```python
+    import tornado.web
+    import tornado.ioloop
+    import perspective
+    from perspective.handlers.tornado import PerspectiveTornadoHandler
+
+    SERVER = perspective.Server()
+    CLIENT = SERVER.new_local_client()
+
+    # Load data and give the table a name the JS client can look up
+    with open("data.arrow", "rb") as f:
+        TABLE = CLIENT.table(f.read(), name="data_source_one")
+
+    app = tornado.web.Application([
+        (
+            r"/websocket",
+            PerspectiveTornadoHandler,
+            {"perspective_server": SERVER},
+        ),
+    ], websocket_max_message_size=100 * 1024 * 1024)
+
+    if __name__ == "__main__":
+        app.listen(8080)
+        tornado.ioloop.IOLoop.current().start()
+    ```
+  </Step>
+  <Step title="Stream live updates">
+    Call `table.update()` from any Python context; changes propagate automatically to all connected viewers.
+
+    ```python
+    for tick in market_feed():
+        TABLE.update([{"symbol": tick.symbol, "price": tick.price}])
+    ```
+  </Step>
+</Steps>
+
+## aiohttp
+
+`PerspectiveAIOHTTPHandler` integrates with aiohttp's async WebSocket API.
+
+```python
+from aiohttp import web
+from perspective import Server
+from perspective.handlers.aiohttp import PerspectiveAIOHTTPHandler
+
+server = Server()
+client = server.new_local_client()
+
+with open("data.arrow", "rb") as f:
+    client.table(f.read(), index="Row ID", name="data_source_one")
+
+async def websocket_handler(request):
+    handler = PerspectiveAIOHTTPHandler(perspective_server=server, request=request)
+    await handler.run()
+
+app = web.Application()
+app.router.add_get("/websocket", websocket_handler)
+
+if __name__ == "__main__":
+    web.run_app(app, host="0.0.0.0", port=8080)
+```
+
+## Starlette / FastAPI
+
+`PerspectiveStarletteHandler` works with both Starlette and FastAPI.
+
+```python
+import uvicorn
+from fastapi import FastAPI, WebSocket
+from perspective import Server
+from perspective.handlers.starlette import PerspectiveStarletteHandler
+
+server = Server()
+client = server.new_local_client()
+
+with open("data.arrow", "rb") as f:
+    client.table(f.read(), index="Row ID", name="data_source_one")
+
+async def websocket_handler(websocket: WebSocket):
+    handler = PerspectiveStarletteHandler(
+        perspective_server=server, websocket=websocket
+    )
+    await handler.run()
+
+app = FastAPI()
+app.add_api_websocket_route("/websocket", websocket_handler)
+
+if __name__ == "__main__":
+    uvicorn.run(app, host="0.0.0.0", port=8080)
+```
+
+## Connecting from JavaScript
+
+Once the server is running, connect a browser client with `perspective.websocket()` and open the named table:
+
+```javascript
+import perspective from "@perspective-dev/client";
+
+const websocket = await perspective.websocket("ws://localhost:8080/websocket");
+const table = await websocket.open_table("data_source_one");
+
+// Load the table directly into a viewer (server-only mode)
+document.getElementById("viewer").load(table);
+```
+
+All `Table` API calls — `view()`, `schema()`, `update()` — are proxied through the WebSocket to Python and results are returned asynchronously. No data is copied to the client unless the viewer explicitly requests it.
+
+### Client/server replicated mode
+
+For use cases where you want the browser to hold a local copy of the data (enabling offline interaction or lower latency rendering), create a `View` on the server and load that into the viewer instead of the table directly:
+
+```javascript
+const server_table = await websocket.open_table("data_source_one");
+const server_view = await server_table.view();
+
+// Create a local in-browser table from the server view
+const worker = await perspective.worker();
+const client_table = await worker.table(server_view);
+
+document.getElementById("viewer").load(client_table);
+```
+
+This registers an `on_update` callback automatically so the local table stays in sync with the server.
+
+## Multithreading
+
+Perspective's API is fully thread-safe. All `Client` and `Server` method calls release the GIL, so they can be used from multiple threads without additional locking.
+
+### Thread pool for WebSocket requests
+
+Pass an `executor` to the handler to process incoming WebSocket requests on a thread pool rather than the event loop thread. This is useful for CPU-bound query workloads:
+
+```python
+from concurrent.futures import ThreadPoolExecutor
+from perspective.handlers.tornado import PerspectiveTornadoHandler
+from perspective import Server
+
+executor = ThreadPoolExecutor()
+
+app = tornado.web.Application([
+    (
+        r"/websocket",
+        PerspectiveTornadoHandler,
+        {"perspective_server": Server(), "executor": executor},
+    ),
+])
+```
+
+### Internal thread pool size
+
+`perspective.Server` dispatches some operations to its own internal thread pool. Control its size with `perspective.set_num_cpus()` or the `OMP_NUM_THREADS` environment variable:
+
+```python
+import perspective
+
+perspective.set_num_cpus(4)
+```
+
+### Batching updates with `on_poll_request`
+
+When `table.update()` is called from many threads simultaneously, you can defer flushing until a poll cycle using the `on_poll_request` hook. This reduces lock contention and can improve throughput:
+
+```python
+import threading
+import perspective
+
+lock = threading.Lock()
+
+def on_poll_request(perspective_server):
+    if lock.acquire(blocking=False):
+        try:
+            perspective_server.poll()
+        finally:
+            lock.release()
+
+server = perspective.Server(on_poll_request=on_poll_request)
+```
+
+## Authentication
+
+Perspective's WebSocket handlers do not perform authentication themselves. Implement authentication at the HTTP layer before the WebSocket upgrade — for example, by checking cookies or tokens in an HTTP middleware or in a custom `check_origin` / request validation step provided by your framework.
+
+<Tip>
+  With Tornado you can override `check_origin` in a subclass of `PerspectiveTornadoHandler` to validate the `Origin` header or inspect request cookies before accepting the WebSocket connection.
+</Tip>

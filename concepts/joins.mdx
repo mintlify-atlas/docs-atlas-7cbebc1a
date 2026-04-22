@@ -1,0 +1,159 @@
+---
+title: "Reactive table joins in Perspective"
+description: "Join two Perspective Tables on a shared key column with client.join(). The result updates automatically when either source table changes."
+keywords: ["join", "inner join", "left join", "outer join", "reactive", "Table", "client.join"]
+---
+
+`client.join()` creates a read-only `Table` by joining two source tables on a shared key column. The `left` and `right` arguments can be `Table` objects or string table names as returned by `get_hosted_table_names()`. The resulting table is fully **reactive**: whenever either source table is updated, the join is automatically recomputed and any `View` derived from the joined table updates accordingly. Joined tables support the complete `View` API — you can apply `group_by`, `split_by`, `sort`, `filter`, `expressions`, and all other `View` operations on the result, exactly as you would with any other `Table`.
+
+## Basic usage
+
+<Tabs>
+  <Tab title="JavaScript">
+    ```javascript
+    // Two source tables with a shared "id" key column
+    const orders = await worker.table(orders_data, { index: "id" });
+    const products = await worker.table(products_data, { index: "id" });
+
+    // Inner join on "id"
+    const joined = await client.join({
+        left:  orders,
+        right: products,
+        on:    "id",
+    });
+
+    // Query the joined result
+    const view = await joined.view({
+        columns: ["id", "quantity", "product_name", "price"],
+    });
+    ```
+  </Tab>
+  <Tab title="Python">
+    ```python
+    orders   = perspective.Table(orders_data,   index="id")
+    products = perspective.Table(products_data, index="id")
+
+    joined = client.join(
+        left=orders,
+        right=products,
+        on="id",
+    )
+
+    view = joined.view(columns=["id", "quantity", "product_name", "price"])
+    ```
+  </Tab>
+  <Tab title="Rust">
+    ```rust
+    let orders   = client.table(orders_data,   TableInitOptions { index: Some("id".into()), ..Default::default() }).await?;
+    let products = client.table(products_data, TableInitOptions { index: Some("id".into()), ..Default::default() }).await?;
+
+    let joined = client.join(JoinOptions {
+        left:  TableOrName::Table(orders),
+        right: TableOrName::Table(products),
+        on:    "id".into(),
+        ..JoinOptions::default()
+    }).await?;
+    ```
+  </Tab>
+</Tabs>
+
+## Join types
+
+`client.join()` supports three join types via the `join_type` option. The default is `"inner"`.
+
+| `join_type` | Left-only rows | Right-only rows | Description |
+|---|---|---|---|
+| `"inner"` (default) | Excluded | Excluded | Only rows with matching keys in both tables |
+| `"left"` | Included | Excluded | All left rows; unmatched right columns are `null` |
+| `"outer"` | Included | Included | All rows from both tables; unmatched columns are `null` |
+
+<Tabs>
+  <Tab title="JavaScript">
+    ```javascript
+    // Left join — keep all orders even without a matching product
+    const joined = await client.join({
+        left:      orders,
+        right:     products,
+        on:        "order_id",
+        join_type: "left",
+    });
+    ```
+  </Tab>
+  <Tab title="Python">
+    ```python
+    joined = client.join(
+        left=orders,
+        right=products,
+        on="order_id",
+        join_type="left",
+    )
+    ```
+  </Tab>
+</Tabs>
+
+## Join options
+
+<ParamField path="left" type="Table | string" required>
+  The left source `Table` object, or the string name of a hosted table as returned by `get_hosted_table_names()`.
+</ParamField>
+
+<ParamField path="right" type="Table | string" required>
+  The right source `Table` object or string table name.
+</ParamField>
+
+<ParamField path="on" type="string" required>
+  The name of the column to join on. This column must exist in the left table and, by default, must also exist in the right table with the same name and a compatible type. The join key becomes the index of the resulting table.
+</ParamField>
+
+<ParamField path="right_on" type="string">
+  When the join key has a different name in the right table, use `right_on` to specify the right table's column name. The left table's column name (`on`) is used in the output schema; the `right_on` column is excluded from the result. The `on` and `right_on` columns must have compatible types.
+</ParamField>
+
+<ParamField path="join_type" type="string" default="inner">
+  Controls which rows appear in the result: `"inner"`, `"left"`, or `"outer"`.
+</ParamField>
+
+<ParamField path="name" type="string">
+  An optional name for the resulting joined table. If omitted, a random name is generated. This name is used to identify the table in the server's hosted table registry.
+</ParamField>
+
+## Reactivity and constraints
+
+### Reactive updates
+
+Joined tables are fully reactive. When either source table receives an `update()`, Perspective automatically recomputes the join. This includes:
+
+- Updates that modify existing rows in either source table.
+- New rows added to either source table that introduce new matches.
+- Chained joins — if a joined table is itself used as input to another `join()`, updates propagate through the entire chain.
+
+### Duplicate keys
+
+Like SQL, `join()` produces a cross-product for each matching key value. If multiple rows in the left table share the same key, each is paired with every matching right row; the number of output rows for a given key is `left_count × right_count`.
+
+<Tip>
+  Use indexed tables (with `index` set to the join key) to guarantee at most one row per key on each side. Updates then replace rows in-place rather than appending, preventing key duplication from accumulating over time.
+</Tip>
+
+### Read-only
+
+Joined tables are **read-only**. Calling `update()`, `remove()`, `clear()`, or `replace()` on a joined table throws an error. Data changes only flow in from the source tables.
+
+### Column name conflicts
+
+The left and right tables must not share any non-key column names. If a column name (other than the join key) appears in both tables, `join()` throws an error. Rename conflicting columns in your source data or use `View` `expressions` to alias them before joining.
+
+### Source table deletion
+
+A source table cannot be deleted while a joined table depends on it. Delete the joined table first, then delete the source tables.
+
+## Supported view operations
+
+Joined tables expose the full `View` API. You can apply all standard query operations on the result:
+
+- `group_by` and `split_by` — pivot and aggregate joined rows
+- `sort` — order the result set
+- `filter` — filter rows from either source table
+- `expressions` — computed columns referencing any column from either table
+- `columns` — select a subset of columns from the joined schema
+- `on_update` — subscribe to updates triggered by either source table

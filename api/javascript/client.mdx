@@ -1,0 +1,777 @@
+---
+title: "@perspective-dev/client JavaScript API reference"
+description: "Complete API reference for @perspective-dev/client: worker(), websocket(), Table, View, and Join — with parameters, return types, and examples."
+keywords: ["perspective", "javascript", "api", "table", "view", "worker", "websocket"]
+---
+
+The `@perspective-dev/client` package is the core JavaScript client for the Perspective data engine. It exposes a `Client` that talks to a `Server` — either a Web Worker running in the browser, a remote server over WebSocket, or directly in-process under Node.js. From the `Client` you create `Table` instances (Perspective's columnar data frame) and `View` instances (its query and serialization layer). All methods return `Promise`s: the underlying computation always runs off the main thread.
+
+---
+
+## Top-level functions
+
+### `perspective.worker()`
+
+Creates a new dedicated `Client` + `Server` pair running in a Web Worker. All data and computation live in the worker process; the main thread communicates via message passing. **Browser only.**
+
+```javascript
+import perspective from "@perspective-dev/client";
+
+const client = await perspective.worker();
+```
+
+<ResponseField name="returns" type="Promise<Client>">
+  A `Client` connected to a freshly created Web Worker server.
+</ResponseField>
+
+---
+
+### `perspective.websocket(url)`
+
+Creates a virtual `Client` that proxies all calls to a remote Perspective `Server` over a WebSocket connection. Works in both browser and Node.js. The server can be Python (Tornado / aiohttp / Starlette), Node.js, or Rust.
+
+```javascript
+const client = perspective.websocket("ws://localhost:8080/");
+```
+
+<ParamField path="url" type="string" required>
+  The WebSocket URL of the remote Perspective server, e.g. `"ws://localhost:8080/websocket"`.
+</ParamField>
+
+<ResponseField name="returns" type="Client">
+  A `Client` whose API calls are forwarded over the WebSocket. Note that this function is **synchronous** — the connection is established lazily on first use.
+</ResponseField>
+
+---
+
+### Node.js (no `worker()` needed)
+
+In Node.js the `@perspective-dev/client` module runs in-process and exports the `Client` interface directly. There is no child-process or Web Worker separation.
+
+```javascript
+// CommonJS
+const perspective = require("@perspective-dev/client");
+
+// ESM
+import perspective from "@perspective-dev/client";
+
+// Use the module directly as a Client
+const table = await perspective.table(data);
+```
+
+---
+
+## Client
+
+A `Client` represents a connection to a single Perspective `Server`. Every `Table` and `View` belongs to the `Client` that created it.
+
+---
+
+### `client.table(data, options?)`
+
+Creates a new `Table` from a dataset or schema. The schema is inferred from the data format unless you pass a schema object explicitly.
+
+```javascript
+// From column-oriented JSON
+const table = await client.table({
+  id: [1, 2, 3],
+  name: ["Alice", "Bob", "Carol"],
+  score: [88.5, 92.0, 76.3],
+});
+
+// From an explicit schema (empty table, types fixed)
+const table = await client.table({
+  id: "integer",
+  name: "string",
+  score: "float",
+});
+
+// From a CSV string
+const table = await client.table("id,name\n1,Alice\n2,Bob");
+
+// From an Apache Arrow ArrayBuffer
+const resp = await fetch("/data.arrow");
+const table = await client.table(await resp.arrayBuffer());
+```
+
+<ParamField path="data" type="TableData" required>
+  The input data. Accepted formats:
+
+  | Format | Type | Notes |
+  |--------|------|-------|
+  | Row-oriented JSON | `object[]` | Array of plain objects |
+  | Column-oriented JSON | `{ [col]: any[] }` | Object of arrays |
+  | Apache Arrow | `ArrayBuffer` | Most efficient; schema not inferred |
+  | CSV string | `string` | Types inferred by Arrow's CSV parser |
+  | NDJSON string | `string` | One JSON object per line |
+  | Schema | `{ [col]: ColumnType }` | Creates an empty table with fixed types |
+
+  Valid `ColumnType` values: `"string"`, `"integer"`, `"float"`, `"boolean"`, `"date"`, `"datetime"`.
+</ParamField>
+
+<ParamField path="options" type="TableInitOptions">
+  Optional configuration object.
+
+  <Expandable title="TableInitOptions fields">
+    <ParamField path="options.index" type="string">
+      Column name to use as the primary key. Enables in-place updates and row removal. Cannot be combined with `limit`.
+    </ParamField>
+    <ParamField path="options.limit" type="number">
+      Maximum number of rows the table may hold. When exceeded, the oldest rows are overwritten. Cannot be combined with `index`.
+    </ParamField>
+    <ParamField path="options.name" type="string">
+      A stable string name for this table. Required when the table will be accessed remotely via `client.open_table()`. If omitted, a random ID is generated.
+    </ParamField>
+    <ParamField path="options.format" type="string">
+      Force a specific input format: `"json"`, `"columns"`, `"csv"`, `"arrow"`, or `"ndjson"`. Overrides automatic type dispatch.
+    </ParamField>
+  </Expandable>
+</ParamField>
+
+<ResponseField name="returns" type="Promise<Table>">
+  A `Table` instance hosted on the server.
+</ResponseField>
+
+---
+
+### `client.open_table(name)`
+
+Opens an existing `Table` that was previously created with a `name` option. Useful for accessing tables created by another client or on a remote server.
+
+```javascript
+const table = await client.open_table("data_source");
+```
+
+<ParamField path="name" type="string" required>
+  The name that was passed to `client.table()` via `options.name`.
+</ParamField>
+
+<ResponseField name="returns" type="Promise<Table>">
+  A `Table` handle for the named hosted table.
+</ResponseField>
+
+---
+
+### `client.get_hosted_table_names()`
+
+Returns all table names currently hosted on the connected `Server`.
+
+```javascript
+const names = await client.get_hosted_table_names();
+console.log(names); // ["sales_data", "orders", ...]
+```
+
+<ResponseField name="returns" type="Promise<string[]>">
+  Array of table name strings.
+</ResponseField>
+
+---
+
+### `client.join(left, right, on, options?)`
+
+Creates a read-only `Table` that joins two source tables on a shared key column. The result is reactive — it recomputes automatically whenever either source table changes.
+
+```javascript
+const orders = await client.table([
+  { id: 1, product_id: 101, qty: 5 },
+  { id: 2, product_id: 102, qty: 3 },
+]);
+
+const products = await client.table([
+  { product_id: 101, name: "Widget" },
+  { product_id: 102, name: "Gadget" },
+]);
+
+const joined = await client.join(orders, products, "product_id");
+const view = await joined.view();
+const json = await view.to_json();
+```
+
+<ParamField path="left" type="Table | string" required>
+  The left source table, or its string name.
+</ParamField>
+
+<ParamField path="right" type="Table | string" required>
+  The right source table, or its string name.
+</ParamField>
+
+<ParamField path="on" type="string" required>
+  The column name to join on. Must exist in both tables with the same type.
+</ParamField>
+
+<ParamField path="options" type="JoinOptions">
+  Optional configuration.
+
+  <Expandable title="JoinOptions fields">
+    <ParamField path="options.join_type" type="string" default='"inner"'>
+      Join semantics: `"inner"` (default), `"left"`, or `"outer"`.
+    </ParamField>
+    <ParamField path="options.name" type="string">
+      A stable name for the resulting table.
+    </ParamField>
+    <ParamField path="options.right_on" type="string">
+      If the join column has a different name in the right table, specify it here.
+    </ParamField>
+  </Expandable>
+</ParamField>
+
+<ResponseField name="returns" type="Promise<Table>">
+  A reactive, read-only `Table` representing the join result.
+</ResponseField>
+
+---
+
+### `client.terminate()`
+
+Terminates the underlying Web Worker (browser only). After calling this, the client and all its tables and views become unusable.
+
+```javascript
+await client.terminate();
+```
+
+---
+
+## Table
+
+`Table` is Perspective's columnar data frame. Its schema — the set of column names and their types — is fixed at construction time and cannot be changed. Rows can be appended, updated in-place (with an `index`), or removed. Multiple `View`s can be derived from a single `Table` simultaneously.
+
+---
+
+### `table.view(config?)`
+
+Creates a new `View` on this table with the specified query configuration. Views are always live: they update incrementally as the underlying table changes.
+
+```javascript
+// Simple column selection
+const view = await table.view({ columns: ["name", "score"] });
+
+// Grouped aggregation
+const view = await table.view({
+  group_by: ["Region", "Country"],
+  columns: ["Sales"],
+  aggregates: { Sales: "sum" },
+});
+
+// With filter and sort
+const view = await table.view({
+  filter: [["score", ">", 80]],
+  sort: [["score", "desc"]],
+});
+```
+
+<ParamField path="config" type="ViewConfig">
+  Optional query configuration.
+
+  <Expandable title="ViewConfig fields">
+    <ParamField path="config.group_by" type="string[]">
+      Column names to group by (analogous to SQL `GROUP BY`). Applied in order. Creates a hierarchical result with aggregated rows.
+    </ParamField>
+    <ParamField path="config.split_by" type="string[]">
+      Column names to split by (column pivot). Creates one output column per unique value of each split column.
+    </ParamField>
+    <ParamField path="config.columns" type="string[]">
+      Which columns to include in the output, and in what order. Omit to include all columns.
+    </ParamField>
+    <ParamField path="config.filter" type="[string, string, any][]">
+      Filter conditions as arrays of `[column, operator, value]`. All filters are `AND`-ed together by default. Example: `[["Sales", ">", 100], ["Region", "==", "East"]]`.
+    </ParamField>
+    <ParamField path="config.sort" type="[string, string][]">
+      Sort order as arrays of `[column, direction]`. Valid directions: `"asc"`, `"desc"`, `"asc abs"`, `"desc abs"`, `"col asc"`, `"col desc"`.
+    </ParamField>
+    <ParamField path="config.expressions" type="{ [name: string]: string }">
+      Named computed columns as an object mapping alias to expression string. Column references inside expressions must be wrapped in double quotes: `'"Sales" / "Units"'`.
+    </ParamField>
+    <ParamField path="config.aggregates" type="{ [column: string]: string }">
+      Override the default aggregate function per column. Example: `{ Sales: "sum", Units: "count" }`. Defaults: `"sum"` for numeric columns, `"count"` for all others.
+    </ParamField>
+    <ParamField path="config.filter_op" type="string" default='"and"'>
+      How multiple filters are combined: `"and"` (default) or `"or"`.
+    </ParamField>
+  </Expandable>
+</ParamField>
+
+<ResponseField name="returns" type="Promise<View>">
+  A live `View` instance.
+</ResponseField>
+
+---
+
+### `table.update(data)`
+
+Appends or updates rows in the table. Accepts the same formats as `client.table()` except schemas. When the table has an `index`, rows whose index value matches an existing row are updated in-place; otherwise they are appended.
+
+```javascript
+// Append rows
+await table.update([{ id: 4, name: "Dave", score: 95.0 }]);
+
+// Partial update (only updates the `score` column for id=1)
+await table.update({ id: [1], score: [99.0] });
+
+// Clear a value with null
+await table.update([{ id: 2, score: null }]);
+```
+
+<ParamField path="data" type="UpdateData" required>
+  Same formats as `TableData` but schema objects are not accepted.
+</ParamField>
+
+<ResponseField name="returns" type="Promise<void>">
+  Resolves after all derived views have been notified of the update.
+</ResponseField>
+
+---
+
+### `table.remove(keys)`
+
+Removes rows from an indexed table by their index values.
+
+```javascript
+await table.remove([1, 4]); // Remove rows where index column = 1 or 4
+```
+
+<ParamField path="keys" type="any[]" required>
+  An array of index column values identifying the rows to delete. Requires the table to have been created with an `index` option.
+</ParamField>
+
+<ResponseField name="returns" type="Promise<void>" />
+
+---
+
+### `table.clear()`
+
+Removes all rows from the table, preserving the schema, index, and all registered `View` instances and callbacks.
+
+```javascript
+await table.clear();
+```
+
+<ResponseField name="returns" type="Promise<void>" />
+
+---
+
+### `table.replace(data)`
+
+Replaces all rows in the table with new data conforming to the existing schema. Equivalent to `clear()` followed by `update()`, but atomic with respect to derived views.
+
+```javascript
+await table.replace(newDataset);
+```
+
+<ParamField path="data" type="UpdateData" required>
+  The replacement dataset. Must conform to the table's existing schema.
+</ParamField>
+
+<ResponseField name="returns" type="Promise<void>" />
+
+---
+
+### `table.schema()`
+
+Returns the table's schema: a mapping of column names to their type strings.
+
+```javascript
+const schema = await table.schema();
+// { id: "integer", name: "string", score: "float" }
+```
+
+<ResponseField name="returns" type="Promise<{ [column: string]: string }>">
+  Column name → type string. Type strings are one of: `"string"`, `"integer"`, `"float"`, `"boolean"`, `"date"`, `"datetime"`.
+</ResponseField>
+
+---
+
+### `table.size()`
+
+Returns the current number of rows in the table.
+
+```javascript
+const n = await table.size(); // e.g. 1000
+```
+
+<ResponseField name="returns" type="Promise<number>">
+  Row count.
+</ResponseField>
+
+---
+
+### `table.columns()`
+
+Returns the column names in their natural order (the order implied by the input data format).
+
+```javascript
+const cols = await table.columns(); // ["id", "name", "score"]
+```
+
+<ResponseField name="returns" type="Promise<string[]>">
+  Array of column name strings.
+</ResponseField>
+
+---
+
+### `table.make_port()`
+
+Creates a new update port ID. Port IDs allow `View.on_update` callbacks to identify which `table.update()` call triggered them.
+
+```javascript
+const portId = await table.make_port();
+await table.update(data, { port_id: portId });
+```
+
+<ResponseField name="returns" type="Promise<number>">
+  A unique port ID (positive integer).
+</ResponseField>
+
+---
+
+### `table.on_update(callback, options?)`
+
+Registers a callback that fires whenever the table receives an update. The callback receives an object with a `port_id` field (and optionally `delta` when `mode: "row"` is set).
+
+```javascript
+// Basic callback
+table.on_update((updated) => {
+  console.log("Updated on port", updated.port_id);
+});
+
+// With delta rows as Apache Arrow
+table.on_update(
+  (updated) => {
+    console.log("Delta arrow bytes:", updated.delta);
+  },
+  { mode: "row" },
+);
+```
+
+<ParamField path="callback" type="(updated: OnUpdateData) => void" required>
+  Function called on each update. `updated.port_id` identifies the source port. When `mode` is `"row"`, `updated.delta` contains the changed rows as an `ArrayBuffer` in Apache Arrow format.
+</ParamField>
+
+<ParamField path="options" type="OnUpdateOptions">
+  <Expandable title="OnUpdateOptions fields">
+    <ParamField path="options.mode" type='"row"'>
+      When set to `"row"`, the callback receives a `delta` key containing only the rows that changed, serialized as Apache Arrow.
+    </ParamField>
+  </Expandable>
+</ParamField>
+
+<ResponseField name="returns" type="Promise<number>">
+  A callback ID that can be passed to `table.remove_update()`.
+</ResponseField>
+
+---
+
+### `table.remove_update(callbackId)`
+
+Unregisters a previously registered update callback.
+
+```javascript
+const id = await table.on_update(myCallback);
+// later...
+await table.remove_update(id);
+```
+
+<ParamField path="callbackId" type="number" required>
+  The callback ID returned by `table.on_update()`.
+</ParamField>
+
+<ResponseField name="returns" type="Promise<void>" />
+
+---
+
+### `table.delete()`
+
+Frees all resources associated with this table on the server. Must be called explicitly — WebAssembly memory is not garbage-collected automatically.
+
+<Warning>
+  `table.delete()` throws if any `View` instances derived from this table still exist. Delete all views first.
+</Warning>
+
+```javascript
+await view.delete();
+await table.delete();
+```
+
+<ResponseField name="returns" type="Promise<void>" />
+
+---
+
+## View
+
+A `View` represents a query against a `Table`. It is always created via `table.view()` and is immutable with respect to its configuration — to change the query, create a new `View`. Views are live: they update incrementally as the parent table changes and propagate those updates to registered callbacks.
+
+---
+
+### `view.to_json(options?)`
+
+Serializes the view to row-oriented JSON: an array of plain objects, one per row.
+
+```javascript
+const rows = await view.to_json();
+// [{ Region: "East", Sales: 12345 }, ...]
+
+// Paginate with a window
+const page = await view.to_json({ start_row: 0, end_row: 100 });
+```
+
+<ParamField path="options" type="ViewWindow">
+  <Expandable title="ViewWindow fields">
+    <ParamField path="options.start_row" type="number">Row index to start from (inclusive).</ParamField>
+    <ParamField path="options.end_row" type="number">Row index to stop at (exclusive).</ParamField>
+    <ParamField path="options.start_col" type="number">Column index to start from.</ParamField>
+    <ParamField path="options.end_col" type="number">Column index to stop at.</ParamField>
+    <ParamField path="options.formatted" type="boolean">Return values formatted as display strings.</ParamField>
+    <ParamField path="options.index" type="boolean">Include the internal row index.</ParamField>
+    <ParamField path="options.id" type="boolean">Include the row ID.</ParamField>
+  </Expandable>
+</ParamField>
+
+<ResponseField name="returns" type="Promise<object[]>">
+  Array of row objects.
+</ResponseField>
+
+---
+
+### `view.to_columns(options?)`
+
+Serializes the view to column-oriented JSON: an object mapping column names to arrays of values.
+
+```javascript
+const cols = await view.to_columns();
+// { Region: ["East", "West"], Sales: [12345, 9876] }
+```
+
+<ParamField path="options" type="ViewWindow">
+  Same windowing options as `to_json()`.
+</ParamField>
+
+<ResponseField name="returns" type="Promise<{ [column: string]: any[] }>">
+  Object of column arrays.
+</ResponseField>
+
+---
+
+### `view.to_arrow(options?)`
+
+Serializes the view to Apache Arrow IPC format, the most efficient binary representation.
+
+```javascript
+const arrow = await view.to_arrow();
+// Returns an ArrayBuffer
+```
+
+<ParamField path="options" type="ViewWindow">
+  Same windowing options as `to_json()`, plus:
+  <Expandable title="Extra fields">
+    <ParamField path="options.compression" type="string">Arrow compression codec, e.g. `"lz4"`.</ParamField>
+  </Expandable>
+</ParamField>
+
+<ResponseField name="returns" type="Promise<ArrayBuffer>">
+  Apache Arrow IPC binary data.
+</ResponseField>
+
+---
+
+### `view.to_csv(options?)`
+
+Serializes the view to a CSV string.
+
+```javascript
+const csv = await view.to_csv();
+```
+
+<ParamField path="options" type="ViewWindow">
+  Same windowing options as `to_json()`.
+</ParamField>
+
+<ResponseField name="returns" type="Promise<string>">
+  CSV-formatted string.
+</ResponseField>
+
+---
+
+### `view.to_ndjson(options?)`
+
+Serializes the view to NDJSON format (one JSON object per line).
+
+```javascript
+const ndjson = await view.to_ndjson();
+```
+
+<ResponseField name="returns" type="Promise<string>">
+  NDJSON-formatted string.
+</ResponseField>
+
+---
+
+### `view.schema()`
+
+Returns the output schema of the view, which may differ from the table schema due to aggregation or expressions.
+
+```javascript
+const schema = await view.schema();
+```
+
+<ResponseField name="returns" type="Promise<{ [column: string]: string }>">
+  Column name → type string map for the view's output columns.
+</ResponseField>
+
+---
+
+### `view.dimensions()`
+
+Returns row and column counts for the view and its underlying table.
+
+```javascript
+const dims = await view.dimensions();
+// {
+//   num_view_rows: 500,
+//   num_view_columns: 4,
+//   num_table_rows: 10000,
+//   num_table_columns: 12
+// }
+```
+
+<ResponseField name="returns" type="Promise<ViewDimensions>">
+  <Expandable title="ViewDimensions fields">
+    <ResponseField name="num_view_rows" type="number">Rows in this view (includes group-by header rows).</ResponseField>
+    <ResponseField name="num_view_columns" type="number">Columns in this view (includes split-by expansions).</ResponseField>
+    <ResponseField name="num_table_rows" type="number">Rows in the underlying table.</ResponseField>
+    <ResponseField name="num_table_columns" type="number">Columns in the underlying table.</ResponseField>
+  </Expandable>
+</ResponseField>
+
+---
+
+### `view.column_paths()`
+
+Returns the list of column path strings for the view. For pivoted views, each path includes the split-by group values separated by `|`.
+
+```javascript
+const paths = await view.column_paths();
+// ["East|Sales", "West|Sales", "East|Units", ...]
+```
+
+<ResponseField name="returns" type="Promise<string[]>">
+  Array of column path strings.
+</ResponseField>
+
+---
+
+### `view.on_update(callback, options?)`
+
+Registers a callback that fires whenever the parent table updates and this view has been recalculated.
+
+```javascript
+view.on_update(
+  (updated) => {
+    console.log("View recalculated, port:", updated.port_id);
+  },
+  { mode: "row" },
+);
+```
+
+<ParamField path="callback" type="(updated: OnUpdateData) => void" required>
+  Invoked after each recalculation. `updated.port_id` identifies the update port. When `mode: "row"`, `updated.delta` is an `ArrayBuffer` containing the changed rows as Apache Arrow.
+</ParamField>
+
+<ParamField path="options" type="OnUpdateOptions">
+  <Expandable title="OnUpdateOptions fields">
+    <ParamField path="options.mode" type='"row"'>Enable delta rows in Arrow format on the callback.</ParamField>
+  </Expandable>
+</ParamField>
+
+<ResponseField name="returns" type="Promise<number>">
+  A callback ID for use with `view.remove_update()`.
+</ResponseField>
+
+---
+
+### `view.remove_update(callbackId)`
+
+Unregisters a previously registered update callback.
+
+<ParamField path="callbackId" type="number" required>
+  The ID returned by `view.on_update()`.
+</ParamField>
+
+<ResponseField name="returns" type="Promise<void>" />
+
+---
+
+### `view.set_depth(depth)`
+
+Controls the expansion level of the `group_by` tree. `0` collapses all rows; `1` expands the first level only; and so on.
+
+```javascript
+const view = await table.view({ group_by: ["Region", "Country", "City"] });
+await view.set_depth(1); // Show only Region-level rows
+```
+
+<ParamField path="depth" type="number" required>
+  Expansion depth. `0` = fully collapsed; `n` = expanded through level `n`.
+</ParamField>
+
+<ResponseField name="returns" type="Promise<void>" />
+
+---
+
+### `view.get_config()`
+
+Returns the full `ViewConfig` object that was used to create this view.
+
+```javascript
+const config = await view.get_config();
+// { group_by: ["Region"], sort: [["Sales", "desc"]], filter: [], ... }
+```
+
+<ResponseField name="returns" type="Promise<ViewConfig>">
+  The current view configuration object.
+</ResponseField>
+
+---
+
+### `view.delete()`
+
+Frees all resources associated with this view. Must be called before deleting the parent table.
+
+```javascript
+await view.delete();
+```
+
+<ResponseField name="returns" type="Promise<void>" />
+
+---
+
+## Data formats
+
+### `TableData` (accepted by `client.table()`)
+
+| Format | JavaScript type | Notes |
+|--------|----------------|-------|
+| Row-oriented JSON | `object[]` | Each object is one row |
+| Column-oriented JSON | `{ [col]: any[] }` | Each key is a column |
+| Apache Arrow | `ArrayBuffer` | Binary IPC; schema is not inferred |
+| CSV | `string` | Types inferred by Arrow's parser |
+| NDJSON | `string` | One JSON object per line |
+| Schema | `{ [col]: ColumnType }` | Creates empty table; no data |
+| View | `View` | Flattens another view into a new table and links updates |
+
+### `UpdateData` (accepted by `table.update()`, `table.replace()`, `table.remove()`)
+
+Same as `TableData` but schema objects are not accepted. Arrow input bypasses type coercion.
+
+### Column types
+
+| Type string | Description |
+|------------|-------------|
+| `"string"` | UTF-8 string (stored as dictionary) |
+| `"integer"` | Signed 32-bit integer |
+| `"float"` | 64-bit IEEE 754 float |
+| `"boolean"` | `true` / `false` |
+| `"date"` | Timezone-agnostic calendar date |
+| `"datetime"` | UTC millisecond-precision timestamp |
+
+<Note>
+  `date` and `datetime` columns cannot be inferred from JSON input. Create the table from a schema first, then call `update()` with the JSON data to enable coercion.
+</Note>

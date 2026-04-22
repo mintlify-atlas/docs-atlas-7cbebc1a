@@ -1,0 +1,237 @@
+---
+title: "Python WebSocket handler API reference"
+description: "API reference for Perspective's Python WebSocket handlers: PerspectiveTornadoHandler, PerspectiveAioHTTPHandler, and PerspectiveStarlette."
+keywords: ["perspective", "python", "websocket", "tornado", "aiohttp", "starlette", "fastapi", "server", "handler"]
+---
+
+Perspective's Python server exposes a `Server` object that hosts `Table` and `View` instances. To make those instances accessible from a browser (or any remote Perspective `Client`), you attach one of Perspective's WebSocket handler adapters to your web framework of choice. The handlers speak Perspective's binary protocol over WebSocket, so a JavaScript `perspective.websocket()` client can transparently call `table.update()`, `view.to_arrow()`, and all other API methods as if the table were local.
+
+The handler pattern is the same regardless of framework: create a `Server`, create tables on a local client, then mount the handler with a reference to the server. Authentication and authorization belong at the transport layer — the handlers themselves do not enforce access controls.
+
+---
+
+## perspective.handlers.tornado
+
+`PerspectiveTornadoHandler` is a `tornado.websocket.WebSocketHandler` subclass that handles the Perspective protocol over Tornado WebSockets.
+
+### Setup
+
+```python
+from perspective import Server
+from perspective.handlers.tornado import PerspectiveTornadoHandler
+import tornado.web
+import tornado.ioloop
+
+SERVER = Server()
+CLIENT = SERVER.new_local_client()
+
+# Create and name a table so JS clients can look it up
+table = CLIENT.table(data, name="data_source")
+
+def make_app():
+    return tornado.web.Application([
+        (
+            r"/websocket",
+            PerspectiveTornadoHandler,
+            {"perspective_server": SERVER},
+        ),
+    ])
+
+if __name__ == "__main__":
+    app = make_app()
+    app.listen(8080)
+    tornado.ioloop.IOLoop.current().start()
+```
+
+### Handler configuration
+
+Pass configuration as the third element of the `URLSpec` tuple (the `kwargs` dict passed to the handler).
+
+<ParamField path="perspective_server" type="perspective.Server" required>
+  The `Server` instance whose hosted tables the handler should serve.
+</ParamField>
+
+<ParamField path="check_origin" type="bool" default="True">
+  When `True` (default), Tornado's origin-checking middleware applies. Set to `False` during development to allow cross-origin WebSocket connections.
+</ParamField>
+
+### JavaScript client
+
+```javascript
+import perspective from "@perspective-dev/client";
+
+const client = perspective.websocket("ws://localhost:8080/websocket");
+const table = await client.open_table("data_source");
+const view = await table.view({ group_by: ["Region"] });
+const json = await view.to_json();
+```
+
+---
+
+## perspective.handlers.aiohttp
+
+`PerspectiveAioHTTPHandler` integrates with the `aiohttp` web framework.
+
+### Setup
+
+```python
+from aiohttp import web
+from perspective import Server
+from perspective.handlers.aiohttp import PerspectiveAioHTTPHandler
+
+SERVER = Server()
+CLIENT = SERVER.new_local_client()
+CLIENT.table(data, name="data_source")
+
+async def websocket_handler(request):
+    handler = PerspectiveAioHTTPHandler(perspective_server=SERVER, request=request)
+    await handler.run()
+    return handler.response
+
+app = web.Application()
+app.router.add_get("/websocket", websocket_handler)
+
+if __name__ == "__main__":
+    web.run_app(app, port=8080)
+```
+
+### Handler configuration
+
+<ParamField path="perspective_server" type="perspective.Server" required>
+  The `Server` instance to serve.
+</ParamField>
+
+<ParamField path="request" type="aiohttp.web.Request" required>
+  The incoming HTTP request from aiohttp's route handler.
+</ParamField>
+
+### JavaScript client
+
+```javascript
+const client = perspective.websocket("ws://localhost:8080/websocket");
+const table = await client.open_table("data_source");
+```
+
+---
+
+## perspective.handlers.starlette
+
+`PerspectiveStarlette` provides a Starlette (and FastAPI) compatible WebSocket endpoint.
+
+### Setup with Starlette
+
+```python
+from starlette.applications import Starlette
+from starlette.routing import WebSocketRoute
+from perspective import Server
+from perspective.handlers.starlette import PerspectiveStarlette
+
+SERVER = Server()
+CLIENT = SERVER.new_local_client()
+CLIENT.table(data, name="data_source")
+
+perspective_handler = PerspectiveStarlette(perspective_server=SERVER)
+
+app = Starlette(
+    routes=[
+        WebSocketRoute("/websocket", perspective_handler),
+    ]
+)
+```
+
+### Setup with FastAPI
+
+```python
+from fastapi import FastAPI, WebSocket
+from perspective import Server
+from perspective.handlers.starlette import PerspectiveStarlette
+
+SERVER = Server()
+CLIENT = SERVER.new_local_client()
+CLIENT.table(data, name="data_source")
+
+app = FastAPI()
+perspective_handler = PerspectiveStarlette(perspective_server=SERVER)
+
+@app.websocket("/websocket")
+async def websocket_endpoint(websocket: WebSocket):
+    await perspective_handler(websocket)
+```
+
+### Handler configuration
+
+<ParamField path="perspective_server" type="perspective.Server" required>
+  The `Server` instance to serve.
+</ParamField>
+
+### JavaScript client
+
+```javascript
+const client = perspective.websocket("ws://localhost:8080/websocket");
+const table = await client.open_table("data_source");
+```
+
+---
+
+## Server usage pattern
+
+All three handlers follow the same lifecycle:
+
+<Steps>
+  <Step title="Create a Server">
+    ```python
+    server = perspective.Server()
+    ```
+    The `Server` instance holds all hosted tables in memory.
+  </Step>
+
+  <Step title="Create a local client">
+    ```python
+    client = server.new_local_client()
+    ```
+    The local client creates and modifies tables synchronously in the same process.
+  </Step>
+
+  <Step title="Create and name your tables">
+    ```python
+    table = client.table(initial_data, name="my_table")
+    ```
+    The `name` is what JavaScript clients use to look up the table via `client.open_table("my_table")`.
+  </Step>
+
+  <Step title="Mount the handler">
+    Attach the appropriate handler class (Tornado / aiohttp / Starlette) to your framework's routing layer, passing `perspective_server=server`.
+  </Step>
+
+  <Step title="Stream updates from Python">
+    ```python
+    # This update propagates automatically to all connected JS clients
+    table.update(new_data)
+    ```
+    All connected browser clients receive updates in real time through their registered `on_update` callbacks.
+  </Step>
+</Steps>
+
+---
+
+## Notes on authentication
+
+The Perspective WebSocket handlers do not implement authentication or authorization. To restrict access:
+
+- Apply authentication middleware at the HTTP layer before the WebSocket upgrade (e.g., a Tornado `prepare()` override, an aiohttp middleware, or a Starlette dependency).
+- Reject unauthorized requests before they reach the handler.
+- Use TLS (`wss://`) in production to encrypt the WebSocket connection.
+
+```python
+# Example: Tornado with token auth in prepare()
+class SecurePerspectiveHandler(PerspectiveTornadoHandler):
+    def prepare(self):
+        token = self.get_argument("token", None)
+        if token != EXPECTED_TOKEN:
+            self.set_status(403)
+            self.finish()
+```
+
+<Warning>
+  Do not rely on Perspective's protocol layer for access control. The handlers proxy all API calls — any connected client can call any method on any hosted table.
+</Warning>

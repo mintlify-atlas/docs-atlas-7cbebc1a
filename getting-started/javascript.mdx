@@ -1,0 +1,288 @@
+---
+title: "Get started with Perspective in JavaScript"
+description: "Install Perspective's WebAssembly data engine and viewer Web Component for the browser or Node.js and display your first interactive chart."
+keywords: ["perspective", "javascript", "installation", "getting started", "webassembly", "web component", "viewer"]
+---
+
+Perspective ships as a set of focused npm packages: a WebAssembly data engine (`@perspective-dev/client`), a Web Component viewer (`@perspective-dev/viewer`), and optional visualization plugins. This guide walks you from installation through displaying an interactive chart — either with a bundler (Vite or esbuild) or directly from a CDN, with no build step required.
+
+<Steps>
+
+<Step title="Install packages">
+
+Install the core packages and any plugins you need. The viewer alone renders only a debug CSV output; the datagrid and d3fc plugins provide the real visualizations.
+
+<CodeGroup>
+
+```bash npm
+npm add @perspective-dev/client @perspective-dev/viewer \
+        @perspective-dev/viewer-datagrid @perspective-dev/viewer-d3fc
+```
+
+```bash yarn
+yarn add @perspective-dev/client @perspective-dev/viewer \
+         @perspective-dev/viewer-datagrid @perspective-dev/viewer-d3fc
+```
+
+```bash pnpm
+pnpm add @perspective-dev/client @perspective-dev/viewer \
+         @perspective-dev/viewer-datagrid @perspective-dev/viewer-d3fc
+```
+
+</CodeGroup>
+
+| Package | Purpose |
+|---|---|
+| `@perspective-dev/client` | WebAssembly data engine — browser and Node.js |
+| `@perspective-dev/viewer` | `<perspective-viewer>` Web Component UI |
+| `@perspective-dev/viewer-datagrid` | High-performance HTML table plugin |
+| `@perspective-dev/viewer-d3fc` | d3fc charting plugin (line, scatter, heatmap, …) |
+
+<Note>
+Plugin packages register themselves automatically when imported after `@perspective-dev/viewer`. The renderers they provide appear in the **Plugin** dropdown of the viewer UI.
+</Note>
+
+</Step>
+
+<Step title="Initialize with a bundler">
+
+Perspective's ESM builds require a one-time bootstrapping step to supply the `.wasm` binaries before any API calls. The exact import syntax differs slightly between bundlers.
+
+<CodeGroup>
+
+```javascript Vite (src/index.js)
+import perspective from "@perspective-dev/client";
+import perspective_viewer from "@perspective-dev/viewer";
+import "@perspective-dev/viewer-datagrid";
+import "@perspective-dev/viewer-d3fc";
+
+import SERVER_WASM from "@perspective-dev/server/dist/wasm/perspective-server.wasm?url";
+import CLIENT_WASM from "@perspective-dev/viewer/dist/wasm/perspective-viewer.wasm?url";
+
+await Promise.all([
+    perspective.init_server(fetch(SERVER_WASM)),
+    perspective_viewer.init_client(fetch(CLIENT_WASM)),
+]);
+
+// Perspective is ready — continue below
+```
+
+```javascript esbuild (src/index.js)
+import perspective from "@perspective-dev/client";
+import perspective_viewer from "@perspective-dev/viewer";
+import "@perspective-dev/viewer-datagrid";
+import "@perspective-dev/viewer-d3fc";
+
+import SERVER_WASM from "@perspective-dev/server/dist/wasm/perspective-server.wasm";
+import CLIENT_WASM from "@perspective-dev/viewer/dist/wasm/perspective-viewer.wasm";
+
+await Promise.all([
+    perspective.init_server(fetch(SERVER_WASM)),
+    perspective_viewer.init_client(fetch(CLIENT_WASM)),
+]);
+
+// Perspective is ready — continue below
+```
+
+</CodeGroup>
+
+Vite requires `target: "esnext"` in its config so that top-level `await` compiles correctly:
+
+```javascript vite.config.js
+import { defineConfig } from "vite";
+
+export default defineConfig({
+    build: {
+        target: "esnext",
+    },
+});
+```
+
+esbuild needs the `.wasm` loader set to `"file"` so it copies the binary to the output directory:
+
+```javascript build.js
+await esbuild.build({
+    entryPoints: ["src/index.js"],
+    outdir: "dist",
+    format: "esm",
+    bundle: true,
+    target: "es2022",
+    loader: {
+        ".wasm": "file",
+    },
+});
+```
+
+</Step>
+
+<Step title="Load via CDN (no bundler)">
+
+For quick prototypes or plain HTML pages, use the prebuilt CDN bundles. CDN builds inline the WebAssembly binary and require no bootstrapping step.
+
+```html index.html
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8" />
+    <style>
+        perspective-viewer {
+            position: absolute;
+            top: 0; left: 0; right: 0; bottom: 0;
+        }
+    </style>
+</head>
+<body>
+    <perspective-viewer id="viewer"></perspective-viewer>
+
+    <script type="module">
+        import "https://cdn.jsdelivr.net/npm/@perspective-dev/viewer/dist/cdn/perspective-viewer.js";
+        import "https://cdn.jsdelivr.net/npm/@perspective-dev/viewer-datagrid/dist/cdn/perspective-viewer-datagrid.js";
+        import "https://cdn.jsdelivr.net/npm/@perspective-dev/viewer-d3fc/dist/cdn/perspective-viewer-d3fc.js";
+        import perspective from "https://cdn.jsdelivr.net/npm/@perspective-dev/client/dist/cdn/perspective.js";
+
+        const worker = await perspective.worker();
+
+        const table = await worker.table({
+            name:  ["Alice", "Bob", "Carol"],
+            sales: [120,     95,    143],
+            region: ["East", "West", "East"],
+        });
+
+        document.getElementById("viewer").load(table);
+    </script>
+</body>
+</html>
+```
+
+<Tip>
+CDN builds generally do **not** work with bundlers. Stick to the ESM builds (Step 2) in projects that use Vite, esbuild, or Webpack.
+</Tip>
+
+</Step>
+
+<Step title="Create a Table">
+
+A `Table` is Perspective's core data primitive. Call `worker.table()` with inline data, an Arrow buffer, or a CSV string. Pass an object whose keys are column names and values are typed arrays for the most compact inline format.
+
+```javascript
+// Spin up a dedicated WebWorker running the Perspective engine
+const worker = await perspective.worker();
+
+// Column-oriented JSON — each key is a column, each array is its data
+const table = await worker.table({
+    name:   ["Alice", "Bob", "Carol", "Dave"],
+    sales:  [120,     95,    143,     88],
+    profit: [42.5,    31.2,  61.0,    19.8],
+    region: ["East",  "West","East",  "West"],
+});
+```
+
+<Info>
+`worker.table()` accepts columnar JSON, row-oriented JSON, CSV strings, and Apache Arrow `ArrayBuffer`s. The engine infers column types from the first batch of data.
+</Info>
+
+</Step>
+
+<Step title="Bind to the viewer and display">
+
+Pass the `Table` (or a `Promise<Table>`) to `viewer.load()`. The viewer renders immediately and stays live — any future `table.update()` calls are reflected in real time.
+
+```javascript
+const viewer = document.createElement("perspective-viewer");
+document.body.appendChild(viewer);
+
+// load() accepts a Table or a Promise<Table>
+await viewer.load(table);
+```
+
+You can also configure the initial view declaratively via HTML attributes:
+
+```html
+<perspective-viewer
+    columns='["sales", "profit"]'
+    group-by='["region"]'
+    sort='[["sales", "desc"]]'>
+</perspective-viewer>
+```
+
+</Step>
+
+</Steps>
+
+## Complete working example
+
+The snippet below combines every step into a single self-contained page using CDN imports — save it as `index.html` and open it in any modern browser.
+
+```html index.html
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8" />
+    <title>Perspective — Hello World</title>
+    <style>
+        body { margin: 0; }
+        perspective-viewer {
+            position: absolute;
+            top: 0; left: 0; right: 0; bottom: 0;
+        }
+    </style>
+</head>
+<body>
+    <perspective-viewer id="viewer"></perspective-viewer>
+
+    <script type="module">
+        import "https://cdn.jsdelivr.net/npm/@perspective-dev/viewer/dist/cdn/perspective-viewer.js";
+        import "https://cdn.jsdelivr.net/npm/@perspective-dev/viewer-datagrid/dist/cdn/perspective-viewer-datagrid.js";
+        import "https://cdn.jsdelivr.net/npm/@perspective-dev/viewer-d3fc/dist/cdn/perspective-viewer-d3fc.js";
+        import perspective from "https://cdn.jsdelivr.net/npm/@perspective-dev/client/dist/cdn/perspective.js";
+
+        const worker = await perspective.worker();
+
+        const table = await worker.table({
+            name:   ["Alice", "Bob", "Carol", "Dave"],
+            sales:  [120,     95,    143,     88],
+            profit: [42.5,    31.2,  61.0,    19.8],
+            region: ["East",  "West","East",  "West"],
+        });
+
+        document.getElementById("viewer").load(table);
+    </script>
+</body>
+</html>
+```
+
+## Node.js usage
+
+In Node.js the engine runs in-process and there is no `worker()` factory. Import the module directly and call the API synchronously.
+
+```javascript
+const perspective = require("@perspective-dev/client");
+
+// No .worker() call needed in Node.js
+const table = await perspective.table({
+    x: [1, 2, 3],
+    y: ["a", "b", "c"],
+});
+
+const view = await table.view({ group_by: ["y"] });
+const data = await view.to_columns();
+console.log(data);
+```
+
+<Note>
+The `<perspective-viewer>` Web Component is browser-only. Node.js usage is limited to the data engine: `table()`, `view()`, and their serialization methods.
+</Note>
+
+## Next steps
+
+<CardGroup cols={3}>
+  <Card title="Viewer reference" icon="eye" href="/javascript/viewer">
+    Configure the `<perspective-viewer>` Web Component, plugins, and themes.
+  </Card>
+  <Card title="Data engine" icon="database" href="/javascript/data-engine">
+    Load, update, and stream data with the Perspective table and view APIs.
+  </Card>
+  <Card title="Table concepts" icon="book" href="/concepts/table">
+    Understand how Perspective's columnar data model and primary keys work.
+  </Card>
+</CardGroup>

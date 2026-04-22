@@ -1,0 +1,239 @@
+---
+title: "Python virtual servers: DuckDB, Polars, and more"
+description: "Connect Perspective to DuckDB, ClickHouse, or Polars in Python using built-in virtual server handlers — no data copy into Perspective required."
+---
+
+A virtual server lets `<perspective-viewer>` query an external data source directly — without loading data into Perspective's built-in in-memory engine first. When a browser client applies a filter, sort, or group-by, Perspective translates the operation and delegates it to the backend (DuckDB, ClickHouse, Polars, or your own system). Only the rows needed to render the current view are transferred, making this architecture well-suited for datasets that would be prohibitively large to copy into memory.
+
+`perspective-python` ships with built-in virtual server implementations for DuckDB, ClickHouse, and Polars. Each one implements the same handler interface and integrates with the same Tornado, aiohttp, and Starlette WebSocket handlers used by the standard `Server`.
+
+## DuckDB
+
+Query a DuckDB database over WebSocket without loading data into Perspective's engine.
+
+### Install
+
+```bash
+pip install perspective-python duckdb
+```
+
+### Configure and serve
+
+```python
+import duckdb
+import tornado.web
+import tornado.ioloop
+import perspective.virtual_servers.duckdb
+import perspective.handlers.tornado
+from tornado.web import StaticFileHandler
+
+# Connect to DuckDB and create a table
+db = duckdb.connect(":memory:")
+db.sql("""
+    CREATE TABLE data_source_one AS
+        SELECT * FROM 'data.parquet';
+""")
+
+# Wrap the connection in a virtual server
+virtual_server = perspective.virtual_servers.duckdb.DuckDBVirtualServer(db)
+
+app = tornado.web.Application([
+    (
+        r"/websocket",
+        perspective.handlers.tornado.PerspectiveTornadoHandler,
+        {"perspective_server": virtual_server},
+    ),
+], websocket_max_message_size=100 * 1024 * 1024)
+
+if __name__ == "__main__":
+    app.listen(3000)
+    tornado.ioloop.IOLoop.current().start()
+```
+
+### Connect from JavaScript
+
+```javascript
+const websocket = await perspective.websocket("ws://localhost:3000/websocket");
+const table = await websocket.open_table("data_source_one");
+document.getElementById("viewer").load(table);
+```
+
+<Note>
+  DuckDB table names in the `CREATE TABLE` statement become the names you pass to `open_table()` in JavaScript.
+</Note>
+
+## ClickHouse
+
+Query a ClickHouse server over WebSocket.
+
+### Install
+
+```bash
+pip install perspective-python clickhouse-connect
+```
+
+### Configure and serve
+
+```python
+import clickhouse_connect
+import tornado.web
+import tornado.ioloop
+from perspective import ClickhouseVirtualServer
+from perspective.handlers.tornado import PerspectiveTornadoHandler
+
+# Connect to ClickHouse
+client = clickhouse_connect.get_client(host="localhost")
+
+# Wrap the client in a virtual server
+server = ClickhouseVirtualServer(client)
+
+app = tornado.web.Application([
+    (r"/websocket", PerspectiveTornadoHandler, {"perspective_server": server}),
+])
+
+if __name__ == "__main__":
+    app.listen(8080)
+    tornado.ioloop.IOLoop.current().start()
+```
+
+### Connect from JavaScript
+
+```javascript
+const websocket = await perspective.websocket("ws://localhost:8080/websocket");
+const table = await websocket.open_table("my_table");
+document.getElementById("viewer").load(table);
+```
+
+## Polars
+
+Expose in-memory Polars DataFrames to browser clients without copying data into Perspective.
+
+### Install
+
+```bash
+pip install perspective-python polars
+```
+
+### Configure and serve
+
+```python
+import polars as pl
+import tornado.web
+import tornado.ioloop
+import perspective.virtual_servers.polars
+import perspective.handlers.tornado
+from tornado.web import StaticFileHandler
+
+# Load data into a Polars DataFrame
+df = pl.read_parquet("data.parquet")
+
+# Pass a dict mapping table names to DataFrames
+tables = {"data_source_one": df}
+virtual_server = perspective.virtual_servers.polars.PolarsVirtualServer(tables)
+
+app = tornado.web.Application([
+    (
+        r"/websocket",
+        perspective.handlers.tornado.PerspectiveTornadoHandler,
+        {"perspective_server": virtual_server},
+    ),
+], websocket_max_message_size=100 * 1024 * 1024)
+
+if __name__ == "__main__":
+    app.listen(3000)
+    tornado.ioloop.IOLoop.current().start()
+```
+
+### Connect from JavaScript
+
+```javascript
+const websocket = await perspective.websocket("ws://localhost:3000/websocket");
+const table = await websocket.open_table("data_source_one");
+document.getElementById("viewer").load(table);
+```
+
+## Custom virtual server
+
+To connect Perspective to any data source, subclass `VirtualServerHandler` and wrap it with `VirtualServer`. The handler interface defines how Perspective discovers table schemas, enumerates available tables, creates views, retrieves data windows, and cleans up.
+
+### Handler interface
+
+```python
+from perspective import VirtualServerHandler, VirtualServer
+
+class MyDataSourceHandler(VirtualServerHandler):
+
+    def get_features(self):
+        """Declare which Perspective query features your backend supports."""
+        return {
+            "group_by": True,
+            "split_by": False,
+            "sort": True,
+            "filter_ops": {
+                "string": ["==", "!=", "contains"],
+                "float": ["==", "!=", ">", "<"],
+            },
+            "aggregates": {
+                "float": ["sum", "avg", "count"],
+                "string": ["count"],
+            },
+        }
+
+    def get_hosted_tables(self):
+        """Return the list of table names this handler exposes."""
+        return ["my_table"]
+
+    def table_schema(self, table_name):
+        """Return the column schema for a given table."""
+        return {"name": "string", "price": "float"}
+
+    def table_size(self, table_name):
+        """Return the total row count for a given table."""
+        return 1000
+
+    def table_make_view(self, table_name, view_id, config):
+        """Translate `config` into a query against your data source.
+        Store the query keyed by `view_id` for later retrieval."""
+        pass
+
+    def view_delete(self, view_id):
+        """Clean up resources associated with this view."""
+        pass
+
+    def view_get_data(self, view_id, start_row, end_row, start_col, end_col, ctx):
+        """Execute the stored query for the given row/column window
+        and push results via `ctx`."""
+        pass
+```
+
+### Register the handler
+
+Pass a `VirtualServer` wrapping your handler class to any Perspective WebSocket handler:
+
+```python
+from perspective.handlers.tornado import PerspectiveTornadoHandler
+
+app = tornado.web.Application([
+    (
+        r"/websocket",
+        PerspectiveTornadoHandler,
+        {"perspective_server": VirtualServer(MyDataSourceHandler)},
+    ),
+])
+```
+
+### Features reference
+
+The dict returned by `get_features()` tells Perspective which query operations to push down to your backend versus handle client-side:
+
+| Key | Type | Description |
+| --- | --- | --- |
+| `group_by` | `bool` | Whether the backend handles `group_by` aggregation |
+| `split_by` | `bool` | Whether the backend handles `split_by` pivoting |
+| `sort` | `bool` | Whether the backend handles `sort` ordering |
+| `filter_ops` | `dict[str, list[str]]` | Per-type filter operators the backend supports |
+| `aggregates` | `dict[str, list[str]]` | Per-type aggregation functions the backend supports |
+
+<Tip>
+  Declare only the features your backend actually supports. Perspective will handle unsupported operations in-memory using the data window returned by `view_get_data`.
+</Tip>

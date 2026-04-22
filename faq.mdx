@@ -1,0 +1,218 @@
+---
+title: "Frequently asked questions about Perspective"
+description: "Answers to common questions about installation, bundling, streaming, expressions, theming, JupyterLab, memory management, and server architecture."
+keywords: ["faq", "perspective", "installation", "bundling", "streaming", "expressions", "memory", "server", "jupyter"]
+---
+
+This page collects answers to the questions most commonly asked about Perspective across installation, bundlers, real-time streaming, expressions, filtering, memory management, export, server architecture, and viewer configuration. If you don't find your answer here, search the [GitHub Discussions](https://github.com/perspective-dev/perspective/discussions) or open a new thread.
+
+## Installation
+
+<AccordionGroup>
+  <Accordion title="Python installation fails on Windows">
+    Python wheels are published for supported Python versions and platforms. On Windows, ensure you have a compatible Python version and architecture. Install with:
+
+    ```bash
+    pip install perspective-python
+    ```
+
+    If you encounter C++ binding errors or link errors, make sure you are using a supported Python version and that your `pip` is up to date. Pre-built wheels eliminate the need for a C++ compiler in most cases.
+  </Accordion>
+
+  <Accordion title="Python import fails with ImportError or undefined symbol">
+    This typically happens when the C++ shared library (`libpsp.so`) cannot be found or was built against a different Python version. Ensure your Python version matches the installed wheel. On Linux, verify that required system libraries are present. If you see errors about `libpsp.so` or undefined symbols, try reinstalling in a clean virtual environment.
+  </Accordion>
+
+  <Accordion title="Python installation fails on macOS Apple Silicon">
+    On Apple Silicon (M1/M2/M3), make sure you are using a native ARM Python build, not one running under Rosetta. The published wheels include `aarch64` variants for supported platforms.
+  </Accordion>
+
+  <Accordion title="How do I install Perspective in a Docker container?">
+    Perspective's Python wheels are built against `manylinux_2_28` containers, so they are compatible with most Linux distributions based on glibc 2.28+ (for example, Debian 10+, Ubuntu 20.04+, RHEL 8+). Use a compatible base image:
+
+    ```dockerfile
+    FROM python:3.12-slim
+    RUN pip install perspective-python
+    ```
+
+    <Warning>Alpine Linux uses musl instead of glibc and is **not** compatible with the published wheels.</Warning>
+  </Accordion>
+</AccordionGroup>
+
+## JavaScript bundling
+
+<AccordionGroup>
+  <Accordion title="How do I use Perspective with Vite, Webpack, or esbuild?">
+    Perspective no longer exports bundler plugins. Instead, you must manually bootstrap the WASM binaries using your bundler's asset handling. See [Installing Perspective JavaScript packages](/javascript/installation) for complete examples for Vite, Webpack, esbuild, CDN, and inline builds.
+  </Accordion>
+
+  <Accordion title="How do I use Perspective with Next.js?">
+    Perspective relies on Web Workers and WASM, which require client-side rendering. Use dynamic imports with `ssr: false` in Next.js to load Perspective components only on the client.
+  </Accordion>
+
+  <Accordion title="How do I use Perspective with Vue.js, Angular, or other frameworks?">
+    As a standard Web Component, `<perspective-viewer>` works in most JavaScript web frameworks directly via standard HTML/DOM APIs, but does not have dedicated integration libraries for these frameworks.
+  </Accordion>
+
+  <Accordion title="How do I use Perspective with React?">
+    Perspective provides a dedicated [React component](/javascript/react). You must also still initialize Perspective's WebAssembly as per your bundler — see [Installing Perspective JavaScript packages](/javascript/installation).
+  </Accordion>
+</AccordionGroup>
+
+## Streaming and real-time updates
+
+<AccordionGroup>
+  <Accordion title="How do I stream data into a Perspective table?">
+    Use `table.update()` to push new data incrementally. See [Loading and updating data](/concepts/table) for details. For indexed tables, updates with matching index values will replace existing rows.
+  </Accordion>
+
+  <Accordion title="table.update() raises 'No Running Event Loop'">
+    Perspective 3+ is now threadsafe by default and no longer requires special loop integration. If you see this error, verify you are running a recent version.
+  </Accordion>
+
+  <Accordion title="How do I listen for data updates?">
+    Use `view.on_update()` to register a callback that fires when the underlying table data changes. See [Working with the data engine](/javascript/data-engine) for event examples.
+  </Accordion>
+</AccordionGroup>
+
+## Expressions
+
+<AccordionGroup>
+  <Accordion title="How do I create computed or expression columns?">
+    Use the [`expressions`](/concepts/expressions) config option in your `View` to define new columns with ExprTK syntax. The expression column must then be used somewhere else in your config (such as `columns`) to actually be visible and calculated.
+
+    In `<perspective-viewer>`, expression columns can be created from the UI column sidebar by clicking the "New Column" button.
+  </Accordion>
+
+  <Accordion title="Can I reference one expression column from another?">
+    No, you must duplicate calculations that are shared between expression columns.
+  </Accordion>
+
+  <Accordion title="Can I do date arithmetic in expressions?">
+    Yes, but date values must be converted to `float` values first — `integer` is an `i32`, which is too small to represent millisecond timestamps. See [Expression columns](/concepts/expressions) for details.
+  </Accordion>
+
+  <Accordion title="Can I do rolling sums or cumulative calculations?">
+    Not in Perspective's built-in engine. As an alternative, DuckDB supports [rolling and cumulative sums via `WINDOW` functions](https://duckdb.org/docs/stable/sql/functions/window_functions), and DuckDB now has [native Perspective Virtual Server support](/concepts/virtual-servers), which allows arbitrary DuckDB queries (as a `TABLE` or `VIEW`) to become `<perspective-viewer>` `Table`s.
+  </Accordion>
+</AccordionGroup>
+
+## Filters
+
+<AccordionGroup>
+  <Accordion title="Can I compose filters with OR logic?">
+    Perspective filters are composed with AND logic by default. As an alternative, you can use [expression columns](/concepts/expressions) to create a boolean column that encodes your OR logic (or any arbitrary multi-column predicate), then filter on that column:
+
+    ```javascript
+    const view = await table.view({
+        expressions: {
+            or_filter:
+                "if (\"State\" == 'Texas') true; else if (\"State\" == 'California') true; else false",
+        },
+        filter: [["or_filter", "==", true]],
+    });
+    ```
+  </Accordion>
+
+  <Accordion title="How do I update filters programmatically?">
+    Set the `filter` property on a `View` config, or use the `<perspective-viewer>` [`.restore()`](/javascript/viewer) method to update filters at runtime.
+  </Accordion>
+
+  <Accordion title="Does date filtering support ranges?">
+    Date columns can be filtered with comparison operators (`>`, `<`, `>=`, `<=`) to achieve range-based filtering. Apply two filters on the same date column to express a range. See [View: querying data](/concepts/view) for the filter config format.
+  </Accordion>
+</AccordionGroup>
+
+## Memory and performance
+
+<AccordionGroup>
+  <Accordion title="Perspective appears to have a memory leak">
+    Ensure you call `.delete()` on Views, Tables, and `<perspective-viewer>` instances when they are no longer needed, in reverse dependency order (views first, then tables). See [Working with the data engine](/javascript/data-engine) for cleanup details.
+  </Accordion>
+
+  <Accordion title="How many rows can Perspective's built-in engine handle?">
+    Perspective is designed for large datasets and can handle millions of rows depending on the number of columns and available memory. Performance also significantly depends on column types — `"string"` columns are slower and larger than other types due to dictionary interning.
+
+    For larger datasets or out-of-memory virtualized datasets, see [Virtual servers](/concepts/virtual-servers).
+  </Accordion>
+
+  <Accordion title="How do I control threading in perspective-python?">
+    The Python library uses a thread pool internally. For advanced threading control, consult the [WebSocket server guide](/python/websocket-server) which covers threading and concurrency.
+  </Accordion>
+</AccordionGroup>
+
+## Export
+
+<AccordionGroup>
+  <Accordion title="Can I export the viewer to HTML, PNG, or PDF?">
+    HTML and PNG exports are available via `viewer.export("html")` and `viewer.export("png")`, respectively. For PDF, render the viewer and use browser or headless browser screenshot capabilities.
+  </Accordion>
+
+  <Accordion title="Can I export data to Excel?">
+    Perspective does not have built-in Excel export. Export data via `view.to_csv()`, `view.to_json()`, or `view.to_arrow()` (see [Working with the data engine](/javascript/data-engine)) and convert to Excel using a library such as `xlsx` (JavaScript) or `openpyxl` (Python).
+  </Accordion>
+
+  <Accordion title="How do I copy data from a cell or row?">
+    Use the `"text"` export mode when data is selected: `await viewer.export("text")`.
+  </Accordion>
+</AccordionGroup>
+
+## Server architecture
+
+<AccordionGroup>
+  <Accordion title="What is the difference between client-only, client/server, and server-only modes?">
+    - **Client-only**: The Perspective engine runs entirely in the browser via WASM. Best for small to medium datasets.
+    - **Client/Server (replicated)**: Data is hosted on a server and replicated to the client. The client has a full copy and performs queries locally.
+    - **Server-only**: All queries are executed on the server. The client only renders results. Best for very large datasets.
+
+    See [Data architecture](/concepts/architecture) for detailed explanations of each mode.
+  </Accordion>
+
+  <Accordion title="How do I set up WebSocket authentication?">
+    The `WebSocketServer` does not include built-in authentication. Implement authentication at the transport layer (for example, via middleware in your HTTP server) before the WebSocket upgrade. See [Working with the data engine](/javascript/data-engine) for WebSocketServer setup details.
+  </Accordion>
+
+  <Accordion title="Can I bind Perspective to a database?">
+    Perspective supports [Virtual Servers](/concepts/virtual-servers) that proxy queries to external data sources, with built-in implementations for DuckDB, ClickHouse, and Polars.
+  </Accordion>
+</AccordionGroup>
+
+## Viewer configuration
+
+<AccordionGroup>
+  <Accordion title="How do I save and restore the viewer state?">
+    Use `viewer.save()` and `viewer.restore()` to serialize and deserialize the full viewer configuration. See [perspective-viewer guide](/javascript/viewer) for details.
+  </Accordion>
+
+  <Accordion title="Can I hide the configuration panel?">
+    The settings panel can be toggled programmatically:
+
+    ```javascript
+    await viewer.restore({ settings: false });
+    ```
+  </Accordion>
+
+  <Accordion title="Can I collapse row groups by default?">
+    Row groups can be closed imperatively via `view.set_depth()`. See [View: querying and serializing](/concepts/view) for details. Expansion state is not persisted or configurable via the `save`/`restore` API currently.
+  </Accordion>
+</AccordionGroup>
+
+## Miscellaneous
+
+<AccordionGroup>
+  <Accordion title="Can I use Perspective without the perspective-viewer element?">
+    Yes. The `perspective` library (data engine) can be used independently for server-side data processing without any UI. Use `table()` and `view()` directly — see [Working with the data engine](/javascript/data-engine).
+  </Accordion>
+
+  <Accordion title="Can I use Perspective in Pyodide?">
+    There is an emscripten wheel [published via Releases](https://github.com/perspective-dev/perspective/releases), but it must be downloaded and hosted manually and is only built for specific Pyodide versions.
+  </Accordion>
+
+  <Accordion title="How do I handle row selection events?">
+    Listen for `perspective-click` and `perspective-select` events on the `<perspective-viewer>` element. See [perspective-viewer guide](/javascript/viewer) for event details.
+  </Accordion>
+
+  <Accordion title="How do I build Perspective from Rust?">
+    See the [Rust Getting Started guide](/rust/getting-started). The Rust crate wraps the C++ engine and requires a C++ toolchain. You need `cmake` installed and on your path to build the engine.
+  </Accordion>
+</AccordionGroup>

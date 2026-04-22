@@ -1,0 +1,156 @@
+---
+title: "Data architecture: client, server, and hybrid modes"
+description: "Perspective supports three deployment architectures: client-only WASM, client/server replicated, and server-only. Learn when to use each."
+keywords: ["architecture", "WebAssembly", "client", "server", "hybrid", "Apache Arrow"]
+---
+
+Perspective is a multi-language platform that gives you a choice of three deployment architectures, and a single web application can mix all three as needed. In **client-only** mode, the full dataset is downloaded to the browser and every calculation runs inside a WebAssembly engine — no server required after the initial load. In **client/server replicated** mode, a Python or Node.js server holds the authoritative dataset, and browsers maintain synchronized local copies via Apache Arrow over WebSocket. In **server-only** mode, browsers connect virtually to a remote table and every interaction is serviced by the server. Choosing the right architecture depends on dataset size, concurrency requirements, and how you want to handle real-time updates.
+
+## Choosing an architecture
+
+<Tabs>
+  <Tab title="Client-only">
+    ### Client-only (WebAssembly)
+
+    The entire dataset lives in the browser. All calculations — pivots, filters, sorts, aggregates — run inside a WebAssembly worker with near-native performance, and after the initial download no server connection is needed. Updates and edits are local to the browser session and are lost on page refresh unless your application persists them separately.
+
+    ```
+    ┌─────────────────────────────────┐
+    │  Browser                        │
+    │  ┌──────────────────────────┐   │
+    │  │  WebAssembly Worker      │   │
+    │  │  perspective.worker()    │   │
+    │  │  Table  ──►  View        │   │
+    │  └──────────────────────────┘   │
+    └─────────────────────────────────┘
+    ```
+
+    **When to use it:**
+    - Static or user-provided datasets
+    - Serverless / read-only web applications
+    - Datasets up to 1 GB+ in Apache Arrow format
+    - Unlimited concurrent users (no shared server state)
+
+    ```javascript
+    const worker = await perspective.worker();
+    const table = await worker.table(csv);
+
+    const viewer = document.createElement("perspective-viewer");
+    document.body.appendChild(viewer);
+    await viewer.load(table);
+    ```
+  </Tab>
+  <Tab title="Client/Server replicated">
+    ### Client/Server replicated
+
+    The dataset is instantiated on a Python or Node.js server. Browsers create local WebAssembly replicas, synchronized from the server via Apache Arrow deltas over WebSocket. Interactive performance is identical to client-only because all UI operations (scroll, pivot, sort) run locally. Edits and updates propagate to all connected clients automatically.
+
+    ```
+    ┌──────────────────────┐        ┌────────────────────────────┐
+    │  Python / Node.js    │        │  Browser                   │
+    │  Server              │        │  ┌──────────────────────┐  │
+    │  Table               │◄──────►│  │  WebAssembly Worker  │  │
+    │  (source of truth)   │ Arrow  │  │  Table (replica)     │  │
+    └──────────────────────┘        │  └──────────────────────┘  │
+                                    └────────────────────────────┘
+    ```
+
+    **When to use it:**
+    - Medium-sized, real-time, synchronized datasets
+    - Many concurrent users sharing the same data
+    - Editable data that must persist across browser refresh
+
+    ```python
+    # Python server (Tornado)
+    from perspective import Server
+    import perspective.handlers.tornado
+
+    server = Server()
+    client = server.new_local_client()
+    client.table(csv, name="my_table")
+    routes = [(
+        r"/websocket",
+        perspective.handlers.tornado.PerspectiveTornadoHandler,
+        {"perspective_server": server},
+    )]
+
+    app = tornado.web.Application(routes)
+    app.listen(8080)
+    ```
+
+    ```javascript
+    // JavaScript browser client — replicates the server table
+    const websocket = await perspective.websocket("ws://localhost:8080");
+    const server_table = await websocket.open_table("my_table");
+    const server_view = await server_table.view();
+
+    const worker = await perspective.worker();
+    const client_table = await worker.table(server_view);
+
+    const viewer = document.createElement("perspective-viewer");
+    document.body.appendChild(viewer);
+    await viewer.load(client_table);
+    ```
+  </Tab>
+  <Tab title="Server-only">
+    ### Server-only
+
+    Browsers connect to a remote Perspective table and read it virtually — no data is downloaded and no WebAssembly is used in the browser. Initial load is fast, and all changes are immediately visible to every connected client. However, every user interaction (scroll, pivot, sort) must round-trip to the server, so interactive performance is sensitive to network latency.
+
+    ```
+    ┌──────────────────────┐        ┌──────────────────────────┐
+    │  Python / Node.js    │        │  Browser                 │
+    │  Server              │◄──────►│  <perspective-viewer>    │
+    │  Table               │  WS    │  (virtual, no WASM)      │
+    └──────────────────────┘        └──────────────────────────┘
+    ```
+
+    **When to use it:**
+    - Extremely large datasets that cannot fit in a browser
+    - Small number of concurrent users (each connection costs server resources)
+    - Data that must be always-consistent across all clients
+
+    <Warning>
+      Server-only mode requires a persistent WebSocket connection. Disconnecting pauses all UI interactions — scrolling, pivoting, and sorting stop until reconnected.
+    </Warning>
+
+    ```javascript
+    // Reuse the same Python server as client/server mode,
+    // but pass the virtual table directly to the viewer
+    const websocket = await perspective.websocket("ws://localhost:8080");
+    const server_table = await websocket.open_table("my_table");
+
+    const viewer = document.createElement("perspective-viewer");
+    document.body.appendChild(viewer);
+    await viewer.load(server_table);
+    ```
+  </Tab>
+</Tabs>
+
+## Architecture tradeoffs
+
+| | Client-only | Client/Server replicated | Server-only |
+|---|---|---|---|
+| **Dataset size** | Up to browser memory (~1 GB+ Arrow) | Up to server memory | Unlimited (queries only) |
+| **Interactive latency** | Excellent (local WASM) | Excellent (local WASM) | Depends on network |
+| **Concurrent users** | Unlimited | Scales well | Limited by server resources |
+| **Real-time updates** | Local only | Synchronized across clients | Synchronized across clients |
+| **Persistent edits** | No | Yes | Yes |
+| **WebAssembly in browser** | Yes | Yes | No |
+| **Horizontal scalability** | Excellent | Good | Limited |
+
+## Apache Arrow serialization
+
+All three architectures share a common serialization layer: [Apache Arrow IPC format](https://arrow.apache.org/docs/python/ipc.html). When a client/server replicated application initializes, the server serializes its `Table` to Arrow and streams it to the browser. Subsequent `update()` calls are also serialized as Arrow deltas, so only changed rows are transferred. Arrow's columnar layout maps directly onto Perspective's internal storage format, making this transfer nearly zero-copy on both ends.
+
+<Tip>
+  Arrow is the most efficient format to load into Perspective. When building data pipelines, prefer Arrow over CSV or JSON wherever possible — especially for initial dataset hydration in client/server mode.
+</Tip>
+
+In the browser, `perspective.websocket()` handles the Arrow protocol transparently. In Python, `pyarrow`, `polars`, and `pandas` DataFrames are all accepted as Arrow-compatible inputs via `pyarrow.Table.from_pandas` or the Polars Arrow bridge.
+
+## Language guides
+
+- [JavaScript guide](/javascript/installation)
+- [Python guide](/python/installation)
+- [Rust guide](/rust/getting-started)

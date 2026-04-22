@@ -1,0 +1,228 @@
+---
+title: "Install and bundle Perspective JavaScript packages"
+description: "Install @perspective-dev/client, viewer, and plugin packages via npm, yarn, or pnpm. Includes module structure and CDN usage options."
+keywords: ["perspective", "install", "npm", "javascript", "wasm", "cdn", "bundler"]
+---
+
+Perspective is designed for flexibility — you install only the modules you need. The core data engine ships separately from the visualization UI, and visualization plugins (chart types) are independent packages that register themselves automatically when imported. This modular design keeps bundle sizes small and lets you use the data engine in server-side or headless environments without pulling in any browser dependencies.
+
+## Package overview
+
+| Package | Description |
+|---|---|
+| `@perspective-dev/client` | The WebAssembly data engine. Works in both browser (Web Worker) and Node.js. No UI dependency. |
+| `@perspective-dev/viewer` | The `<perspective-viewer>` Web Component UI shell. Includes the data engine as a dependency. |
+| `@perspective-dev/viewer-datagrid` | High-performance datagrid plugin based on HTML `<table>`. |
+| `@perspective-dev/viewer-d3fc` | Chart plugin for the [d3fc](https://d3fc.io) library (line, bar, scatter, heatmap, treemap, sunburst, etc.). |
+| `@perspective-dev/viewer-openlayers` | Map plugin powered by [OpenLayers](https://openlayers.org). |
+| `@perspective-dev/react` | React wrapper providing `PerspectiveViewer` and `PerspectiveWorkspace` components. |
+| `@perspective-dev/workspace` | Multi-viewer layout shell with drag-and-drop panel management. |
+
+<Note>
+`<perspective-viewer>` without any plugin packages renders only a trivial CSV debug view. Install at least `@perspective-dev/viewer-datagrid` for a usable UI.
+</Note>
+
+## Browser installation
+
+Install the core viewer and the plugins you want:
+
+<CodeGroup>
+
+```bash npm
+npm install @perspective-dev/client @perspective-dev/viewer \
+  @perspective-dev/viewer-datagrid @perspective-dev/viewer-d3fc
+```
+
+```bash yarn
+yarn add @perspective-dev/client @perspective-dev/viewer \
+  @perspective-dev/viewer-datagrid @perspective-dev/viewer-d3fc
+```
+
+```bash pnpm
+pnpm add @perspective-dev/client @perspective-dev/viewer \
+  @perspective-dev/viewer-datagrid @perspective-dev/viewer-d3fc
+```
+
+</CodeGroup>
+
+### Plugin packages
+
+Plugin packages self-register when imported — after importing them, their renderers appear automatically in the **Plugin** dropdown of any `<perspective-viewer>` on the page.
+
+<CodeGroup>
+
+```bash npm
+npm install @perspective-dev/viewer-datagrid \
+  @perspective-dev/viewer-d3fc \
+  @perspective-dev/viewer-openlayers
+```
+
+```bash yarn
+yarn add @perspective-dev/viewer-datagrid \
+  @perspective-dev/viewer-d3fc \
+  @perspective-dev/viewer-openlayers
+```
+
+```bash pnpm
+pnpm add @perspective-dev/viewer-datagrid \
+  @perspective-dev/viewer-d3fc \
+  @perspective-dev/viewer-openlayers
+```
+
+</CodeGroup>
+
+## Node.js installation
+
+To use Perspective in a Node.js server process (for example, to host a `WebSocketServer`), install only the client package:
+
+<CodeGroup>
+
+```bash npm
+npm install @perspective-dev/client
+```
+
+```bash yarn
+yarn add @perspective-dev/client
+```
+
+```bash pnpm
+pnpm add @perspective-dev/client
+```
+
+</CodeGroup>
+
+In Node.js, the package runs in-process with no Web Worker and no `.worker()` call required. See [Working with the data engine](/javascript/data-engine) for details.
+
+## WASM bootstrapping with a bundler
+
+Perspective's browser ESM builds require a one-time bootstrapping step to supply the `.wasm` binaries before any API calls. The exact syntax depends on your bundler.
+
+<Tabs>
+  <Tab title="Vite">
+    ```javascript
+    import perspective from "@perspective-dev/client";
+    import perspective_viewer from "@perspective-dev/viewer";
+
+    import SERVER_WASM from "@perspective-dev/server/dist/wasm/perspective-server.wasm?url";
+    import CLIENT_WASM from "@perspective-dev/viewer/dist/wasm/perspective-viewer.wasm?url";
+
+    await Promise.all([
+        perspective.init_server(fetch(SERVER_WASM)),
+        perspective_viewer.init_client(fetch(CLIENT_WASM)),
+    ]);
+
+    // Perspective API is now ready
+    const worker = await perspective.worker();
+    ```
+
+    You also need to target `esnext` in your `vite.config.js`:
+
+    ```javascript
+    import { defineConfig } from "vite";
+    export default defineConfig({
+        build: {
+            target: "esnext",
+        },
+    });
+    ```
+  </Tab>
+  <Tab title="ESBuild">
+    ```javascript
+    import perspective from "@perspective-dev/client";
+    import perspective_viewer from "@perspective-dev/viewer";
+
+    import SERVER_WASM from "@perspective-dev/server/dist/wasm/perspective-server.wasm";
+    import CLIENT_WASM from "@perspective-dev/viewer/dist/wasm/perspective-viewer.wasm";
+
+    await Promise.all([
+        perspective.init_server(fetch(SERVER_WASM)),
+        perspective_viewer.init_client(fetch(CLIENT_WASM)),
+    ]);
+    ```
+
+    Configure esbuild to emit `.wasm` files as external assets:
+
+    ```javascript
+    await esbuild.build({
+        entryPoints: ["src/index.js"],
+        bundle: true,
+        format: "esm",
+        target: "es2022",
+        loader: {
+            ".wasm": "file",
+        },
+    });
+    ```
+  </Tab>
+  <Tab title="Webpack">
+    ```javascript
+    import perspective from "@perspective-dev/client";
+    import perspective_viewer from "@perspective-dev/viewer";
+
+    import SERVER_WASM from "@perspective-dev/server/dist/wasm/perspective-server.wasm";
+    import CLIENT_WASM from "@perspective-dev/viewer/dist/wasm/perspective-viewer.wasm";
+
+    await Promise.all([
+        perspective.init_server(SERVER_WASM),
+        perspective_viewer.init_client(CLIENT_WASM),
+    ]);
+    ```
+
+    Configure Webpack to emit `.wasm` as asset resources and disable its own WASM experiments:
+
+    ```javascript
+    module.exports = {
+        module: {
+            rules: [
+                {
+                    test: /(perspective-server\.wasm|perspective-viewer\.wasm)$/,
+                    type: "asset/resource",
+                },
+            ],
+        },
+        experiments: {
+            asyncWebAssembly: false,
+            syncWebAssembly: false,
+        },
+    };
+    ```
+  </Tab>
+</Tabs>
+
+<Warning>
+Always call `init_server` and `init_client` before any other Perspective API call. Calling `perspective.worker()` before bootstrapping is complete will throw an error.
+</Warning>
+
+## CDN usage (no bundler)
+
+For quick prototypes or environments without a build step, use the prebuilt CDN bundles. CDN builds include the WASM binaries inline, so no bootstrapping step is needed.
+
+```html
+<script type="module">
+    import "https://cdn.jsdelivr.net/npm/@perspective-dev/viewer/dist/cdn/perspective-viewer.js";
+    import "https://cdn.jsdelivr.net/npm/@perspective-dev/viewer-datagrid/dist/cdn/perspective-viewer-datagrid.js";
+    import "https://cdn.jsdelivr.net/npm/@perspective-dev/viewer-d3fc/dist/cdn/perspective-viewer-d3fc.js";
+    import perspective from "https://cdn.jsdelivr.net/npm/@perspective-dev/client/dist/cdn/perspective.js";
+
+    const worker = await perspective.worker();
+    const table = await worker.table({ x: [1, 2, 3], y: ["a", "b", "c"] });
+    document.querySelector("perspective-viewer").load(table);
+</script>
+```
+
+<Warning>
+CDN builds generally do not work with bundlers. Use ESM builds with your bundler in production.
+</Warning>
+
+## Inline builds (deprecated)
+
+Inline builds base64-encode the WASM binary inside the JS bundle. They work without bootstrapping but produce larger bundles and slower startup times. They are deprecated and will be removed in a future release.
+
+```javascript
+import "@perspective-dev/viewer/dist/esm/perspective-viewer.inline.js";
+import psp from "@perspective-dev/client/dist/esm/perspective.inline.js";
+```
+
+<Tip>
+Prefer the ESM builds with your bundler's WASM file loader instead of inline builds.
+</Tip>

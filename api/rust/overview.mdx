@@ -1,0 +1,623 @@
+---
+title: "Perspective Rust crate API overview"
+description: "Overview of the perspective Rust crate's public API: Server, Client, Table, View, and Join — with links to docs.rs for complete type docs."
+keywords: ["perspective", "rust", "api", "server", "client", "table", "view", "crate"]
+---
+
+The Perspective Rust API follows the same `Server` → `Client` → `Table` → `View` architecture as JavaScript and Python, expressed as idiomatic async Rust using `tokio`. All `Client`, `Table`, and `View` methods are `async` and return `ClientResult<T>`. The core types live in the `perspective-client` crate; the `perspective` umbrella crate re-exports them alongside the `Server` from `perspective-server`.
+
+---
+
+## Crate organization
+
+| Crate | Purpose | docs.rs |
+|-------|---------|---------|
+| `perspective` | Umbrella crate; re-exports `Client`, `Server`, and all core types | [docs.rs/perspective](https://docs.rs/perspective/latest/perspective/) |
+| `perspective-client` | `Client`, `Table`, `View`, `TableData`, `UpdateData`, `ViewConfigUpdate` | [docs.rs/perspective-client](https://docs.rs/perspective-client/latest/perspective_client/) |
+| `perspective-server` | `Server` struct; in-process engine | [docs.rs/perspective-server](https://docs.rs/perspective-server/latest/perspective_server/) |
+| `perspective-js` | WebAssembly bindings for JavaScript | [docs.rs/perspective-js](https://docs.rs/perspective-js/latest/perspective_js/) |
+| `perspective-viewer` | `<perspective-viewer>` Web Component Rust bindings | [docs.rs/perspective-viewer](https://docs.rs/perspective-viewer/latest/perspective_viewer/) |
+| `perspective-python` | Python bindings (PyO3) | [docs.rs/perspective-python](https://docs.rs/perspective-python/latest/perspective_python/) |
+
+### Installation
+
+```bash
+cargo add perspective
+```
+
+Or add to `Cargo.toml`:
+
+```toml
+[dependencies]
+perspective = "*"
+```
+
+---
+
+## Server
+
+`Server` is the in-process Perspective engine. It hosts all tables in memory and dispatches work across an internal thread pool for column-parallel processing.
+
+---
+
+### `Server::default()`
+
+Creates a new `Server` with default configuration.
+
+```rust
+use perspective::Server;
+
+let server = Server::default();
+```
+
+---
+
+### `server.new_local_client()`
+
+Creates a new in-process `Client` connected to this server. All calls on the client execute in-process without any serialization overhead.
+
+```rust
+let server = Server::default();
+let client = server.new_local_client();
+```
+
+<ResponseField name="returns" type="Client">
+  A `Client` connected to this server.
+</ResponseField>
+
+---
+
+## Client
+
+`Client` represents a connection to a single Perspective `Server`, whether local or remote. All `Client` methods are `async`.
+
+---
+
+### `client.table(data, options)`
+
+Creates a new `Table` from data or a schema.
+
+```rust
+use perspective_client::{Client, TableData, TableInitOptions, UpdateData};
+
+let opts = TableInitOptions::default();
+let data = TableData::Update(UpdateData::Csv("x,y\n1,2\n3,4".into()));
+let table = client.table(data, opts).await?;
+```
+
+Loading an Arrow file:
+
+```rust
+use std::fs::File;
+use std::io::Read;
+use perspective_client::{TableData, TableInitOptions, UpdateData};
+
+let mut file = File::open("data.arrow")?;
+let mut bytes = Vec::new();
+file.read_to_end(&mut bytes)?;
+
+let data = TableData::Update(UpdateData::Arrow(bytes.into()));
+let mut opts = TableInitOptions::default();
+opts.set_name("my_table");
+
+let table = client.table(data, opts).await?;
+```
+
+<ParamField path="data" type="TableData" required>
+  See [TableData enum](#tabledata-and-updatedata) below.
+</ParamField>
+
+<ParamField path="options" type="TableInitOptions" required>
+  <Expandable title="TableInitOptions fields">
+    <ParamField path="options.name" type="Option<String>">
+      Stable name for the table. Set via `opts.set_name("name")`.
+    </ParamField>
+    <ParamField path="options.index" type="Option<String>">
+      Primary key column name for in-place updates.
+    </ParamField>
+    <ParamField path="options.limit" type="Option<u32>">
+      Maximum row count. Oldest rows are overwritten when exceeded.
+    </ParamField>
+    <ParamField path="options.format" type="Option<TableReadFormat>">
+      Override format detection: `Csv`, `JsonString`, `ColumnsString`, `Arrow`, or `Ndjson`.
+    </ParamField>
+  </Expandable>
+</ParamField>
+
+<ResponseField name="returns" type="ClientResult<Table>" />
+
+---
+
+### `client.open_table(name)`
+
+Opens an existing hosted table by name.
+
+```rust
+let table = client.open_table("my_table".to_owned()).await?;
+```
+
+<ParamField path="name" type="String" required>
+  The name set via `TableInitOptions`.
+</ParamField>
+
+<ResponseField name="returns" type="ClientResult<Table>" />
+
+---
+
+### `client.get_hosted_table_names()`
+
+Returns all table names currently hosted on the server.
+
+```rust
+let names: Vec<String> = client.get_hosted_table_names().await?;
+```
+
+<ResponseField name="returns" type="ClientResult<Vec<String>>" />
+
+---
+
+### `client.join(left, right, on, options)`
+
+Creates a reactive read-only `Table` by joining two source tables on a shared key column.
+
+```rust
+use perspective_client::{JoinOptions, JoinType, TableData, TableInitOptions, UpdateData};
+
+let orders = client.table(
+    TableData::Update(UpdateData::JsonRows(
+        r#"[{"id":1,"product_id":101,"qty":5}]"#.into(),
+    )),
+    TableInitOptions::default(),
+).await?;
+
+let products = client.table(
+    TableData::Update(UpdateData::JsonRows(
+        r#"[{"product_id":101,"name":"Widget"}]"#.into(),
+    )),
+    TableInitOptions::default(),
+).await?;
+
+let joined = client.join(
+    (&orders).into(),
+    (&products).into(),
+    "product_id",
+    JoinOptions::default(),
+).await?;
+```
+
+With explicit join type:
+
+```rust
+let options = JoinOptions {
+    join_type: Some(JoinType::Left),
+    name: Some("orders_products".into()),
+    right_on: None,
+};
+let joined = client.join((&orders).into(), (&products).into(), "id", options).await?;
+```
+
+<ParamField path="left" type="TableRef" required>
+  The left source table. Accepts a `&Table` reference (via `Into<TableRef>`) or a name string.
+</ParamField>
+
+<ParamField path="right" type="TableRef" required>
+  The right source table.
+</ParamField>
+
+<ParamField path="on" type="&str" required>
+  Column name to join on. Must exist in both tables with the same type.
+</ParamField>
+
+<ParamField path="options" type="JoinOptions" required>
+  <Expandable title="JoinOptions fields">
+    <ParamField path="options.join_type" type="Option<JoinType>">
+      `JoinType::Inner` (default), `JoinType::Left`, or `JoinType::Outer`.
+    </ParamField>
+    <ParamField path="options.name" type="Option<String>">
+      A stable name for the resulting table.
+    </ParamField>
+    <ParamField path="options.right_on" type="Option<String>">
+      If the join column has a different name in the right table.
+    </ParamField>
+  </Expandable>
+</ParamField>
+
+<ResponseField name="returns" type="ClientResult<Table>" />
+
+---
+
+## Table
+
+`Table` is Perspective's columnar data frame. Its schema is immutable after construction. All methods are `async`.
+
+---
+
+### `table.view(config)`
+
+Creates a new `View` with the given query configuration.
+
+```rust
+use perspective_client::config::ViewConfigUpdate;
+
+// No config — all rows, all columns
+let view = table.view(None).await?;
+
+// With group by and columns
+let view = table.view(Some(ViewConfigUpdate {
+    group_by: Some(vec!["Region".into()]),
+    columns: Some(vec![Some("Sales".into())]),
+    ..ViewConfigUpdate::default()
+})).await?;
+```
+
+<ParamField path="config" type="Option<ViewConfigUpdate>" required>
+  Query configuration. Pass `None` for the default (all rows and columns). See [ViewConfigUpdate](#viewconfigupdate) below.
+</ParamField>
+
+<ResponseField name="returns" type="ClientResult<View>" />
+
+---
+
+### `table.update(data, options)`
+
+Appends or in-place-updates rows.
+
+```rust
+use perspective_client::{UpdateData, UpdateOptions};
+
+let data = UpdateData::Csv("x,y\n5,6\n7,8".into());
+table.update(data, UpdateOptions::default()).await?;
+```
+
+<ParamField path="data" type="UpdateData" required>
+  See [UpdateData enum](#tabledata-and-updatedata).
+</ParamField>
+
+<ParamField path="options" type="UpdateOptions" required>
+  <Expandable title="UpdateOptions fields">
+    <ParamField path="options.port_id" type="Option<u32>">Port to associate this update with (for `on_update` correlation).</ParamField>
+    <ParamField path="options.format" type="Option<TableReadFormat>">Override format detection.</ParamField>
+  </Expandable>
+</ParamField>
+
+<ResponseField name="returns" type="ClientResult<()>" />
+
+---
+
+### `table.remove(keys)`
+
+Removes rows by index value. Requires the table to have an `index`.
+
+```rust
+use perspective_client::UpdateData;
+
+table.remove(UpdateData::Csv("index\n1\n2\n3".into())).await?;
+```
+
+<ParamField path="keys" type="UpdateData" required>
+  A dataset containing only the index column values to remove.
+</ParamField>
+
+<ResponseField name="returns" type="ClientResult<()>" />
+
+---
+
+### `table.schema()`
+
+Returns the table's schema.
+
+```rust
+let schema = table.schema().await?;
+// HashMap<String, ColumnType>
+```
+
+<ResponseField name="returns" type="ClientResult<Schema>">
+  `Schema` is `HashMap<String, ColumnType>`. `ColumnType` variants: `String`, `Integer`, `Float`, `Boolean`, `Date`, `Datetime`.
+</ResponseField>
+
+---
+
+### `table.size()`
+
+Returns the current row count.
+
+```rust
+let n: usize = table.size().await?;
+```
+
+<ResponseField name="returns" type="ClientResult<usize>" />
+
+---
+
+### `table.delete(options)`
+
+Frees all server-side resources.
+
+```rust
+use perspective_client::DeleteOptions;
+
+view.delete().await?;
+table.delete(DeleteOptions::default()).await?;
+```
+
+<ParamField path="options" type="DeleteOptions" required>
+  <Expandable title="DeleteOptions fields">
+    <ParamField path="options.lazy" type="bool" default="false">
+      When `true`, the table is only deleted once its view count reaches zero.
+    </ParamField>
+  </Expandable>
+</ParamField>
+
+<ResponseField name="returns" type="ClientResult<()>" />
+
+---
+
+## View
+
+`View` is Perspective's query and serialization interface. Always created via `table.view()`.
+
+---
+
+### `view.to_arrow(window)`
+
+Serializes the view to Apache Arrow IPC format.
+
+```rust
+use perspective_client::ViewWindow;
+
+let arrow: bytes::Bytes = view.to_arrow(ViewWindow::default()).await?;
+```
+
+<ParamField path="window" type="ViewWindow" required>
+  Specifies a row/column range window. Use `ViewWindow::default()` for all data.
+
+  <Expandable title="ViewWindow fields">
+    <ParamField path="window.start_row" type="Option<f64>">Start row index (inclusive).</ParamField>
+    <ParamField path="window.end_row" type="Option<f64>">End row index (exclusive).</ParamField>
+    <ParamField path="window.start_col" type="Option<f64>">Start column index.</ParamField>
+    <ParamField path="window.end_col" type="Option<f64>">End column index.</ParamField>
+    <ParamField path="window.compression" type="Option<String>">Arrow compression codec, e.g. `"lz4"`.</ParamField>
+  </Expandable>
+</ParamField>
+
+<ResponseField name="returns" type="ClientResult<Bytes>" />
+
+---
+
+### `view.to_json_string(window)`
+
+Serializes the view to a row-oriented JSON string.
+
+```rust
+let json: String = view.to_json_string(ViewWindow::default()).await?;
+```
+
+<ResponseField name="returns" type="ClientResult<String>" />
+
+---
+
+### `view.to_columns_string(window)`
+
+Serializes the view to a column-oriented JSON string.
+
+```rust
+let cols: String = view.to_columns_string(ViewWindow::default()).await?;
+```
+
+<ResponseField name="returns" type="ClientResult<String>" />
+
+---
+
+### `view.to_csv(window)`
+
+Serializes the view to a CSV string.
+
+```rust
+let csv: String = view.to_csv(ViewWindow::default()).await?;
+```
+
+<ResponseField name="returns" type="ClientResult<String>" />
+
+---
+
+### `view.schema()`
+
+Returns the view's output schema.
+
+```rust
+let schema = view.schema().await?;
+```
+
+<ResponseField name="returns" type="ClientResult<HashMap<String, ColumnType>>" />
+
+---
+
+### `view.dimensions()`
+
+Returns row and column counts.
+
+```rust
+let dims = view.dimensions().await?;
+println!("{} view rows", dims.num_view_rows);
+```
+
+<ResponseField name="returns" type="ClientResult<ViewDimensionsResp>">
+  Contains `num_view_rows`, `num_view_columns`, `num_table_rows`, `num_table_columns` as `u32`.
+</ResponseField>
+
+---
+
+### `view.on_update(callback, options)`
+
+Registers an async callback for table updates.
+
+```rust
+use perspective_client::{OnUpdateOptions, OnUpdateMode};
+
+let id = view.on_update(
+    |update| async move {
+        println!("Update on port {}", update.port_id);
+    },
+    OnUpdateOptions { mode: Some(OnUpdateMode::Row) },
+).await?;
+```
+
+<ParamField path="callback" type="Fn(OnUpdateData) -> Future<Output = ()> + Send + Sync + 'static" required>
+  Async function called on each update. `update.port_id` identifies the source port. When `mode: Some(OnUpdateMode::Row)`, `update.delta` contains the changed rows as Arrow bytes.
+</ParamField>
+
+<ParamField path="options" type="OnUpdateOptions" required>
+  <Expandable title="OnUpdateOptions fields">
+    <ParamField path="options.mode" type="Option<OnUpdateMode>">
+      `Some(OnUpdateMode::Row)` to receive Arrow delta rows in the callback.
+    </ParamField>
+  </Expandable>
+</ParamField>
+
+<ResponseField name="returns" type="ClientResult<u32>">
+  A callback ID for use with `view.remove_update()`.
+</ResponseField>
+
+---
+
+### `view.remove_update(id)`
+
+Unregisters a previously registered update callback.
+
+```rust
+view.remove_update(id).await?;
+```
+
+<ResponseField name="returns" type="ClientResult<()>" />
+
+---
+
+### `view.set_depth(depth)`
+
+Sets the expansion depth of the `group_by` tree.
+
+```rust
+view.set_depth(1).await?; // Expand first level only
+```
+
+<ParamField path="depth" type="u32" required>
+  `0` = fully collapsed; `n` = expanded through level `n`.
+</ParamField>
+
+<ResponseField name="returns" type="ClientResult<()>" />
+
+---
+
+### `view.delete()`
+
+Frees all resources for this view.
+
+```rust
+view.delete().await?;
+```
+
+<ResponseField name="returns" type="ClientResult<()>" />
+
+---
+
+## ViewConfigUpdate
+
+`ViewConfigUpdate` is the Rust struct passed to `table.view()`. All fields are `Option`-wrapped so you can use struct update syntax with `..ViewConfigUpdate::default()`.
+
+```rust
+use perspective_client::config::{ViewConfigUpdate, Filter, FilterTerm, Scalar, Sort, SortDir, Expressions};
+use std::collections::HashMap;
+
+let config = ViewConfigUpdate {
+    group_by: Some(vec!["Region".into(), "Country".into()]),
+    split_by: Some(vec!["Category".into()]),
+    columns: Some(vec![Some("Sales".into()), Some("Profit".into())]),
+    filter: Some(vec![
+        Filter::new("Sales", ">", FilterTerm::Scalar(Scalar::Float(1000.0))),
+    ]),
+    sort: Some(vec![Sort("Sales".into(), SortDir::Desc)]),
+    aggregates: Some(HashMap::from([
+        ("Sales".into(), "sum".into()),
+        ("Profit".into(), "avg".into()),
+    ])),
+    expressions: Some(Expressions([
+        ("Margin".into(), r#""Profit" / "Sales""#.into()),
+    ].into_iter().collect())),
+    ..ViewConfigUpdate::default()
+};
+```
+
+<ResponseField name="group_by" type="Option<Vec<String>>">
+  Column names to group by (row pivot).
+</ResponseField>
+
+<ResponseField name="split_by" type="Option<Vec<String>>">
+  Column names to split by (column pivot).
+</ResponseField>
+
+<ResponseField name="columns" type="Option<Vec<Option<String>>>">
+  Output column selection. `None` inner values are placeholders.
+</ResponseField>
+
+<ResponseField name="filter" type="Option<Vec<Filter>>">
+  Filter conditions. Use `Filter::new(column, op, term)`.
+</ResponseField>
+
+<ResponseField name="sort" type="Option<Vec<Sort>>">
+  Sort order as `Sort(column, SortDir)`. `SortDir` variants: `Asc`, `Desc`, `AscAbs`, `DescAbs`, `ColAsc`, `ColDesc`.
+</ResponseField>
+
+<ResponseField name="aggregates" type="Option<HashMap<String, Aggregate>>">
+  Per-column aggregate function overrides as `HashMap<String, String>`.
+</ResponseField>
+
+<ResponseField name="expressions" type="Option<Expressions>">
+  Named computed columns as `Expressions(HashMap<String, String>)`.
+</ResponseField>
+
+<ResponseField name="filter_op" type="Option<FilterReducer>">
+  `FilterReducer::And` (default) or `FilterReducer::Or`.
+</ResponseField>
+
+---
+
+## `TableData` and `UpdateData`
+
+### `TableData` (for `client.table()`)
+
+```rust
+pub enum TableData {
+    Schema(Vec<(String, ColumnType)>),  // Empty table with explicit schema
+    Update(UpdateData),                  // Initialize with data
+    View(View),                          // Flatten a View into a new Table
+}
+```
+
+### `UpdateData` (for `table.update()`, `table.remove()`, `table.replace()`)
+
+```rust
+pub enum UpdateData {
+    Csv(String),           // CSV string
+    Arrow(Bytes),          // Apache Arrow IPC binary
+    JsonRows(String),      // Row-oriented JSON string
+    JsonColumns(String),   // Column-oriented JSON string
+    Ndjson(String),        // NDJSON string (one object per line)
+}
+```
+
+<Note>
+  Arrow input bypasses type coercion and uses the schema embedded in the Arrow file. All other formats use Perspective's type inference (for `TableData`) or coercion against the existing schema (for `UpdateData`).
+</Note>
+
+---
+
+## docs.rs links
+
+| Crate | Link |
+|-------|------|
+| `perspective` | [docs.rs/perspective](https://docs.rs/perspective/latest/perspective/) |
+| `perspective-client` | [docs.rs/perspective-client](https://docs.rs/perspective-client/latest/perspective_client/) |
+| `perspective-server` | [docs.rs/perspective-server](https://docs.rs/perspective-server/latest/perspective_server/) |
+| `perspective-python` | [docs.rs/perspective-python](https://docs.rs/perspective-python/latest/perspective_python/) |
+| `perspective-js` | [docs.rs/perspective-js](https://docs.rs/perspective-js/latest/perspective_js/) |
+| `perspective-viewer` | [docs.rs/perspective-viewer](https://docs.rs/perspective-viewer/latest/perspective_viewer/) |

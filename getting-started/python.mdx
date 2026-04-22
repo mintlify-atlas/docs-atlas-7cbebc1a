@@ -1,0 +1,212 @@
+---
+title: "Get started with Perspective in Python"
+description: "Install perspective-python, load a DataFrame or Arrow table, and serve an interactive viewer over WebSocket in a few lines of Python."
+keywords: ["perspective", "python", "installation", "getting started", "pandas", "dataframe", "websocket", "jupyterlab"]
+---
+
+`perspective-python` brings the full Perspective data engine to Python, with native support for pandas DataFrames, Polars DataFrames, Apache Arrow buffers, and CSV strings. You can query data locally, stream it to a browser viewer over WebSocket, or explore it interactively inside JupyterLab — all with the same API.
+
+<Steps>
+
+<Step title="Install perspective-python">
+
+Install from PyPI with pip. No additional build steps are required.
+
+```bash
+pip install perspective-python
+```
+
+If JupyterLab is present in the same environment, the `PerspectiveWidget` class is available automatically when you import `perspective` inside a notebook kernel.
+
+<Info>
+Pre-built wheels are available for Linux, macOS, and Windows on Python 3.9+. If no wheel is found for your platform, pip will attempt a source build — make sure you have a C++ toolchain and Rust installed.
+</Info>
+
+</Step>
+
+<Step title="Create a Table">
+
+A `Table` is Perspective's core data primitive. Pass a Python dict, a pandas DataFrame, a Polars DataFrame, an Apache Arrow `bytes` object, or a CSV string to `perspective.table()`.
+
+<CodeGroup>
+
+```python From a Python dict
+import perspective
+
+table = perspective.table({
+    "name":   ["Alice", "Bob", "Carol", "Dave"],
+    "sales":  [120,     95,    143,     88],
+    "profit": [42.5,    31.2,  61.0,    19.8],
+    "region": ["East",  "West","East",  "West"],
+})
+```
+
+```python From a pandas DataFrame
+from datetime import date, datetime
+import numpy as np
+import pandas as pd
+import perspective
+
+data = pd.DataFrame({
+    "int":      np.arange(100),
+    "float":    [i * 1.5 for i in range(100)],
+    "bool":     [True for i in range(100)],
+    "date":     [date.today() for i in range(100)],
+    "datetime": [datetime.now() for i in range(100)],
+    "string":   [str(i) for i in range(100)],
+})
+
+table = perspective.table(data, index="float")
+```
+
+```python From a Polars DataFrame
+import polars
+import perspective
+
+df = polars.DataFrame({"a": [1, 2, 3, 4, 5]})
+table = perspective.table(df)
+```
+
+</CodeGroup>
+
+Pass `index="<column_name>"` to set a primary key column. Updates that share an existing key value will replace the corresponding row rather than appending.
+
+<Tip>
+When constructing a `Table` from a pandas DataFrame that has a meaningful index, call `data.set_index("<column>")` first and then pass `index="index"` so Perspective treats the DataFrame index as its primary key.
+</Tip>
+
+</Step>
+
+<Step title="Create a View and query data">
+
+A `View` is a stateless, filtered, sorted, and aggregated window over a `Table`. Create one by calling `table.view()` with any combination of `group_by`, `split_by`, `filter`, `sort`, and `columns`.
+
+```python
+view = table.view(
+    group_by=["region"],
+    filter=[["sales", ">", 90]],
+    sort=[["sales", "desc"]],
+)
+
+# Serialize to row-oriented JSON
+row_data = view.to_json()
+
+# Serialize to column-oriented dict
+column_data = view.to_columns()
+
+print(column_data)
+```
+
+<Info>
+Views are lazy — they compute results on demand. Call `to_json()`, `to_columns()`, or `to_arrow()` to materialize the output. Each serialization reflects the current state of the underlying Table.
+</Info>
+
+</Step>
+
+<Step title="Serve over WebSocket with Tornado (optional)">
+
+Perspective ships a ready-made Tornado WebSocket handler. Attach it to your application to stream live table data to browser-based viewers.
+
+```python server.py
+import tornado.web
+import tornado.ioloop
+import perspective
+import perspective.handlers.tornado
+
+perspective_server = perspective.Server()
+
+def make_app():
+    return tornado.web.Application(
+        [
+            (
+                r"/websocket",
+                perspective.handlers.tornado.PerspectiveTornadoHandler,
+                {"perspective_server": perspective_server},
+            ),
+        ],
+        websocket_max_message_size=100 * 1024 * 1024,
+    )
+
+if __name__ == "__main__":
+    app = make_app()
+    app.listen(8080)
+
+    loop = tornado.ioloop.IOLoop.current()
+    client = perspective_server.new_local_client()
+
+    table = client.table(
+        {
+            "name":   ["Alice", "Bob", "Carol"],
+            "sales":  [120,     95,    143],
+            "region": ["East",  "West","East"],
+        },
+        name="data_source_one",
+    )
+
+    loop.start()
+```
+
+The browser connects to the WebSocket and opens the named table:
+
+```html index.html
+<script type="module">
+    import "https://cdn.jsdelivr.net/npm/@perspective-dev/viewer/dist/cdn/perspective-viewer.js";
+    import "https://cdn.jsdelivr.net/npm/@perspective-dev/viewer-datagrid/dist/cdn/perspective-viewer-datagrid.js";
+    import perspective from "https://cdn.jsdelivr.net/npm/@perspective-dev/client/dist/cdn/perspective.js";
+
+    const websocket = await perspective.websocket("ws://localhost:8080/websocket");
+    const server_table = await websocket.open_table("data_source_one");
+
+    document.getElementById("viewer").load(server_table);
+</script>
+```
+
+<Tip>
+Name your table (the `name=` keyword argument) when you create it on the server — the browser uses that name to open it via `websocket.open_table()`.
+</Tip>
+
+</Step>
+
+<Step title="Use PerspectiveWidget in JupyterLab (optional)">
+
+If JupyterLab is installed in the same environment, `PerspectiveWidget` wraps any `Table` in an interactive viewer directly inside a notebook cell.
+
+```python
+import perspective
+import perspective.widget
+import pandas as pd
+import numpy as np
+
+data = pd.DataFrame({
+    "x": np.random.randn(500),
+    "y": np.random.randn(500),
+    "category": np.random.choice(["A", "B", "C"], 500),
+})
+
+table = perspective.table(data)
+
+# Renders an interactive viewer inline in the notebook
+perspective.widget.PerspectiveWidget(table)
+```
+
+<Note>
+`PerspectiveWidget` is available automatically after `pip install perspective-python` when JupyterLab is present. No separate extension install is needed.
+</Note>
+
+</Step>
+
+</Steps>
+
+## Next steps
+
+<CardGroup cols={3}>
+  <Card title="Data loading" icon="database" href="/python/data-loading">
+    All supported data formats, schema inference, and primary key behavior.
+  </Card>
+  <Card title="WebSocket server" icon="server" href="/python/websocket-server">
+    Serve Perspective tables over Tornado, aiohttp, and other ASGI frameworks.
+  </Card>
+  <Card title="JupyterLab" icon="book-open" href="/python/jupyterlab">
+    PerspectiveWidget configuration and notebook integration details.
+  </Card>
+</CardGroup>

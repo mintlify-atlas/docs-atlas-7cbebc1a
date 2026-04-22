@@ -1,0 +1,180 @@
+---
+title: "Perspective Rust quickstart: Server, Table, and View"
+description: "Add the perspective crate to your project, initialize a Server and Client, load Arrow data into a Table, and query it with a View in async Rust."
+keywords: ["perspective", "rust", "installation", "getting started", "arrow", "async", "server", "client"]
+---
+
+The `perspective` crate exposes the full Perspective data engine as a native async Rust library. You create a `Server`, obtain a local `Client` from it, load data into a `Table` (from JSON, CSV, or Apache Arrow), and query the result through a `View`. Because the engine is the same WebAssembly core used in the browser and Python, data semantics are identical across all runtimes.
+
+<Steps>
+
+<Step title="Add the crate">
+
+Add `perspective` to your project with cargo:
+
+```bash
+cargo add perspective
+```
+
+The crate enables an async API built on Tokio. Make sure your project has a Tokio runtime configured — the simplest way is the `#[tokio::main]` attribute on your entry point.
+
+</Step>
+
+<Step title="Initialize a Server and Client">
+
+A `Server` owns the data engine. A `Client` is your handle for interacting with it. For local use, call `server.new_local_client()` to get a `Client` that talks directly to the same process.
+
+```rust
+use perspective::{Client, Server};
+
+let server = Server::default();
+let client = server.new_local_client();
+```
+
+<Info>
+You can create multiple `Client`s from a single `Server`. Each client gets an independent session — useful when you want to expose the same server over a network while also querying it locally.
+</Info>
+
+</Step>
+
+<Step title="Load data from an Arrow file">
+
+`UpdateData::Arrow` accepts an Arrow IPC (Feather v1) byte buffer. Read the file into a `Vec<u8>`, wrap it, and pass it to `client.table()`.
+
+```rust
+use std::fs::File;
+use std::io::Read;
+use perspective::{TableData, TableInitOptions, UpdateData};
+
+let mut file = File::open("data/superstore.lz4.arrow")?;
+let mut feather = Vec::with_capacity(file.metadata()?.len() as usize);
+file.read_to_end(&mut feather)?;
+
+let data = UpdateData::Arrow(feather.into());
+let mut options = TableInitOptions::default();
+options.set_name("my_data_source");
+
+let table = client.table(data.into(), options).await?;
+```
+
+You can also load row-oriented JSON inline, which is convenient for tests and small datasets:
+
+```rust
+use perspective::{TableData, TableInitOptions, UpdateData};
+
+let orders = client.table(
+    TableData::Update(UpdateData::JsonRows(
+        r#"[{"id":1,"product":"Widget","qty":5},
+             {"id":2,"product":"Gadget","qty":3}]"#.into(),
+    )),
+    TableInitOptions::default(),
+).await?;
+```
+
+</Step>
+
+<Step title="Create a View and serialize results">
+
+A `View` applies grouping, filtering, sorting, and aggregation on top of a `Table`. Call `table.view(None)` for a flat view of all data, or pass a `ViewConfigUpdate` to configure the query.
+
+```rust
+use perspective::ViewConfigUpdate;
+
+// Flat view — all rows and columns
+let view = table.view(None).await?;
+
+// Serialize to a JSON string
+let json = view.to_json().await?;
+println!("{}", json);
+
+// Serialize to Apache Arrow bytes
+let arrow_bytes = view.to_arrow().await?;
+```
+
+<Tip>
+`to_arrow()` is the most efficient serialization format for large datasets. The resulting bytes are valid Arrow IPC and can be read by PyArrow, the JavaScript Arrow library, or any other Arrow-compatible consumer.
+</Tip>
+
+</Step>
+
+<Step title="Join two Tables">
+
+`Client::join` creates a read-only reactive `Table` by joining two source tables on a shared key column. The result updates automatically whenever either source changes.
+
+```rust
+use perspective::{JoinOptions, JoinType, TableData, TableInitOptions, UpdateData};
+
+let orders = client.table(
+    TableData::Update(UpdateData::JsonRows(
+        r#"[{"id":1,"product_id":101,"qty":5},
+             {"id":2,"product_id":102,"qty":3}]"#.into(),
+    )),
+    TableInitOptions::default(),
+).await?;
+
+let products = client.table(
+    TableData::Update(UpdateData::JsonRows(
+        r#"[{"product_id":101,"name":"Widget"},
+             {"product_id":102,"name":"Gadget"}]"#.into(),
+    )),
+    TableInitOptions::default(),
+).await?;
+
+// Inner join on the shared "product_id" column
+let joined = client.join(
+    (&orders).into(),
+    (&products).into(),
+    "product_id",
+    JoinOptions::default(),
+).await?;
+
+let view = joined.view(None).await?;
+let json = view.to_json().await?;
+```
+
+Use `JoinOptions` to control the join type or give the result table a stable name:
+
+```rust
+let options = JoinOptions {
+    join_type: Some(JoinType::Left),
+    name: Some("orders_with_products".into()),
+    right_on: None,
+};
+
+let joined = client.join(
+    (&orders).into(),
+    (&products).into(),
+    "product_id",
+    options,
+).await?;
+```
+
+You can also reference tables by name string instead of by value, which is useful when the tables were registered on the server from a different client:
+
+```rust
+let joined = client.join(
+    "orders".into(),
+    "products".into(),
+    "product_id",
+    JoinOptions::default(),
+).await?;
+```
+
+<Note>
+The joined table is read-only. To modify its data, update one of the source tables — the join result will reflect the change automatically.
+</Note>
+
+</Step>
+
+</Steps>
+
+## Next steps
+
+<CardGroup cols={2}>
+  <Card title="Rust guide" icon="book" href="/rust/getting-started">
+    Deeper coverage of the Rust API: custom servers, streaming updates, and network transports.
+  </Card>
+  <Card title="Rust API reference" icon="code" href="/api/rust/overview">
+    Full crate documentation for `Server`, `Client`, `Table`, `View`, and all data types.
+  </Card>
+</CardGroup>

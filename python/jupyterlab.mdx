@@ -1,0 +1,167 @@
+---
+title: "PerspectiveWidget for JupyterLab notebooks"
+description: "Use PerspectiveWidget in JupyterLab to explore DataFrames and Arrow tables interactively with the full perspective-viewer charting UI."
+---
+
+`PerspectiveWidget` brings the full `<perspective-viewer>` interface into JupyterLab as a first-class notebook widget. You can pass a `pandas.DataFrame`, a `polars.DataFrame`, an Apache Arrow buffer, a schema, or a `perspective.Table` directly to the constructor, and the widget renders an interactive grid or chart in your notebook cell — with grouping, sorting, filtering, and all visualization plugins available without writing any JavaScript.
+
+## Installation
+
+`PerspectiveWidget` is part of `perspective-python` and requires no extra package. When JupyterLab is present in the same Python environment, the extension activates automatically:
+
+```bash
+pip install perspective-python jupyterlab
+```
+
+Confirm the extension is active:
+
+```bash
+jupyter labextension list
+# Should show: perspective-jupyterlab  enabled  OK
+```
+
+<Note>
+  Use JupyterLab 4.x with perspective-python 3.x. JupyterLab 3.x is supported by perspective-python 2.x.
+</Note>
+
+## Basic usage
+
+```python
+from perspective.widget import PerspectiveWidget
+import pandas as pd
+
+df = pd.read_csv("superstore.csv")
+PerspectiveWidget(df)
+```
+
+Display the widget in a cell — JupyterLab renders the full Perspective viewer with the data loaded.
+
+## Constructor options
+
+The first positional argument can be any of the following:
+
+<Tabs>
+  <Tab title="DataFrame or data">
+    Pass a `pandas.DataFrame`, `polars.DataFrame`, list of dicts, or column dict directly:
+
+    ```python
+    PerspectiveWidget(df, group_by=["date"])
+    ```
+  </Tab>
+  <Tab title="Schema">
+    Pass a dict of `{column_name: type}` to create an empty widget you can update later:
+
+    ```python
+    PerspectiveWidget({"symbol": str, "price": float, "volume": int})
+    ```
+  </Tab>
+  <Tab title="perspective.Table">
+    Pass an existing `Table` instance to share data between multiple widgets or with server code:
+
+    ```python
+    from perspective import Server
+
+    client = Server().new_local_client()
+    table = client.table(df)
+
+    PerspectiveWidget(table)
+    ```
+  </Tab>
+  <Tab title="None (deferred load)">
+    Pass `None` when you want to defer loading data until later. Do not pass an empty list or dict — use `None` explicitly:
+
+    ```python
+    w = PerspectiveWidget(None)
+    # ... later ...
+    w.update(df)
+    ```
+  </Tab>
+</Tabs>
+
+## View configuration kwargs
+
+Pass any of these keyword arguments to the constructor to set the initial view configuration:
+
+| Kwarg | Type | Description |
+| --- | --- | --- |
+| `plugin` | `str` | Visualization type, e.g. `"Datagrid"`, `"X Bar"`, `"Y Line"` |
+| `group_by` | `list[str]` | Columns to group rows by |
+| `split_by` | `list[str]` | Columns to pivot into new column groups |
+| `sort` | `list[[str, str]]` | Sort order, e.g. `[["date", "desc"]]` |
+| `filter` | `list[list]` | Filter expressions, e.g. `[["price", ">", 100]]` |
+| `aggregates` | `dict[str, str]` | Per-column aggregation, e.g. `{"sales": "sum"}` |
+| `expressions` | `dict[str, str]` | Named computed column expressions |
+
+```python
+from perspective.widget import PerspectiveWidget
+
+w = PerspectiveWidget(
+    df,
+    plugin="X Bar",
+    group_by=["Region"],
+    aggregates={"Sales": "sum"},
+    sort=[["Sales", "desc"]],
+    filter=[["Category", "==", "Furniture"]],
+)
+w
+```
+
+## Updating data
+
+Call `widget.update()` to append rows or update existing ones (if the underlying table is indexed):
+
+```python
+w.update(new_rows_df)
+```
+
+Call `widget.replace()` to atomically swap out all data:
+
+```python
+w.replace(fresh_df)
+```
+
+## Saving and restoring state
+
+`save()` serializes the current viewer configuration (plugin, group_by, sort, filter, etc.) to a dict. `restore()` applies a saved config dict back to the widget:
+
+```python
+config = w.save()
+# config is a plain dict — store it, version it, share it
+
+w2 = PerspectiveWidget(df)
+w2.restore(config)
+```
+
+This is useful for reproducible notebook workflows where you want to preserve a specific visualization layout.
+
+## Troubleshooting
+
+<AccordionGroup>
+  <Accordion title="Extension not loading or widget renders blank">
+    Verify the extension is installed and enabled:
+
+    ```bash
+    jupyter labextension list
+    ```
+
+    If it does not appear, ensure `perspective-python` and `jupyterlab` are installed in the **same** Python environment as the running kernel. Reinstall if needed:
+
+    ```bash
+    pip install --force-reinstall perspective-python
+    ```
+
+    Then restart JupyterLab entirely (not just the kernel).
+  </Accordion>
+  <Accordion title="Version mismatch between extension and kernel">
+    The JupyterLab extension version must match the `perspective-python` package version. If you see a version mismatch warning in the browser console, upgrade both together:
+
+    ```bash
+    pip install --upgrade perspective-python
+    ```
+
+    Refresh the JupyterLab page after upgrading.
+  </Accordion>
+  <Accordion title="Widget works in classic Notebook but not JupyterLab">
+    `PerspectiveWidget` targets JupyterLab 4.x. If you are using classic Jupyter Notebook (not JupyterLab), functionality may be limited. Switch to JupyterLab for full support.
+  </Accordion>
+</AccordionGroup>

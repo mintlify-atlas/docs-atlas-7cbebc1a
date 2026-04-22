@@ -1,0 +1,87 @@
+---
+title: "Installing perspective-python"
+description: "Install perspective-python from PyPI with pip. Includes JupyterLab widget, WebSocket handlers, and platform-specific requirements."
+---
+
+`perspective-python` brings the full Perspective data engine to Python via bindings to the same C++ core used by the WebAssembly and Rust runtimes. A single `pip install` gives you the `Table` and `View` APIs, a JupyterLab widget for interactive notebook exploration, and WebSocket handlers for Tornado, aiohttp, and Starlette so you can serve Perspective data to browser clients.
+
+## Install from PyPI
+
+```bash
+pip install perspective-python
+```
+
+That's all you need. Once installed, import `perspective` in your Python scripts or Jupyter notebooks.
+
+```python
+from perspective import Server
+
+client = Server().new_local_client()
+table = client.table({"a": [1, 2, 3], "b": ["x", "y", "z"]})
+view = table.view()
+print(view.to_json())
+```
+
+## What's included
+
+Installing `perspective-python` gives you:
+
+- **`perspective.Server` and `perspective.Client`** — the core data engine API for creating and querying `Table` and `View` instances.
+- **`perspective.widget.PerspectiveWidget`** — a JupyterLab widget that renders the full `<perspective-viewer>` UI inside a notebook cell. This is automatically available when JupyterLab is present in the same Python environment; no extra install step is required.
+- **WebSocket handlers** for three async web frameworks:
+  - `perspective.handlers.tornado.PerspectiveTornadoHandler`
+  - `perspective.handlers.aiohttp.PerspectiveAIOHTTPHandler`
+  - `perspective.handlers.starlette.PerspectiveStarletteHandler`
+
+<Note>
+  The JupyterLab extension is bundled as a prebuilt extension and activates automatically. Run `jupyter labextension list` after installing to confirm it appears as `perspective-jupyterlab`.
+</Note>
+
+## Platform requirements
+
+<Tabs>
+  <Tab title="Linux">
+    Pre-built wheels are published for **manylinux\_2\_28**-compatible distributions, which covers most modern Linux environments including Ubuntu 20.04+, Debian 11+, and RHEL 8+.
+
+    <Warning>
+      Alpine Linux uses musl libc and is **not** compatible with the manylinux wheels. Use a glibc-based base image (e.g., `python:3.12-slim`) in Docker instead.
+    </Warning>
+
+    ```bash
+    # Confirmed working in Docker
+    FROM python:3.12-slim
+    RUN pip install perspective-python
+    ```
+  </Tab>
+  <Tab title="macOS (Apple Silicon)">
+    Native `arm64` wheels are published for macOS. If you are using Rosetta or a virtual environment that was created under x86\_64, make sure your Python interpreter is also `arm64`:
+
+    ```bash
+    python3 -c "import platform; print(platform.machine())"
+    # Should print: arm64
+    pip install perspective-python
+    ```
+  </Tab>
+  <Tab title="Windows">
+    Windows wheels are available for Python 3.9 and later. Install via pip as normal:
+
+    ```bash
+    pip install perspective-python
+    ```
+
+    <Note>
+      The JupyterLab extension works on Windows, but running a production WebSocket server is more common on Linux or macOS.
+    </Note>
+  </Tab>
+</Tabs>
+
+## Version compatibility
+
+| perspective-python | Python | JupyterLab |
+| --- | --- | --- |
+| 3.x | 3.9 – 3.12 | 4.x |
+| 2.x | 3.8 – 3.11 | 3.x |
+
+<Note>
+  Perspective 3.x introduced a revised `Server`/`Client` API. If you are migrating from 2.x, the top-level `perspective.Table()` constructor is replaced by `client.table()` where `client = Server().new_local_client()`.
+</Note>

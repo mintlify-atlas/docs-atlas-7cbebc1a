@@ -1,0 +1,134 @@
+{
+  "projectType": "sdk-library",
+  "projectName": "Perspective",
+  "projectDescription": "An interactive analytics and data visualization component for large and streaming datasets, available as a WebAssembly-powered library for JavaScript, Python, and Rust.",
+  "theme": "luma",
+  "primaryColor": "#f4f4f4",
+  "lightColor": "#3475c0",
+  "darkColor": "#6ea069",
+  "navigation": {
+    "tabs": [
+      {
+        "tab": "Documentation",
+        "groups": [
+          {
+            "group": "Get Started",
+            "pages": [
+              "introduction",
+              "getting-started/javascript",
+              "getting-started/python",
+              "getting-started/rust"
+            ]
+          },
+          {
+            "group": "Core Concepts",
+            "pages": [
+              "concepts/architecture",
+              "concepts/table",
+              "concepts/view",
+              "concepts/expressions",
+              "concepts/virtual-servers",
+              "concepts/joins"
+            ]
+          },
+          {
+            "group": "JavaScript Guide",
+            "pages": [
+              "javascript/installation",
+              "javascript/viewer",
+              "javascript/data-engine",
+              "javascript/virtual-servers",
+              "javascript/react",
+              "javascript/theming"
+            ]
+          },
+          {
+            "group": "Python Guide",
+            "pages": [
+              "python/installation",
+              "python/data-loading",
+              "python/websocket-server",
+              "python/jupyterlab",
+              "python/virtual-servers"
+            ]
+          },
+          {
+            "group": "Rust Guide",
+            "pages": [
+              "rust/getting-started"
+            ]
+          },
+          {
+            "group": "Resources",
+            "pages": [
+              "faq",
+              "changelog"
+            ]
+          }
+        ]
+      },
+      {
+        "tab": "API Reference",
+        "groups": [
+          {
+            "group": "JavaScript API",
+            "pages": [
+              "api/javascript/client",
+              "api/javascript/viewer"
+            ]
+          },
+          {
+            "group": "Python API",
+            "pages": [
+              "api/python/perspective",
+              "api/python/widget",
+              "api/python/handlers"
+            ]
+          },
+          {
+            "group": "Rust API",
+            "pages": [
+              "api/rust/overview"
+            ]
+          }
+        ]
+      }
+    ]
+  },
+  "keyFeatures": [
+    "High-performance WebAssembly query engine compiled from C++",
+    "Framework-agnostic <perspective-viewer> Web Component with 10+ chart types",
+    "Multi-language support: JavaScript (browser + Node.js), Python, and Rust",
+    "Real-time streaming data with incremental updates via table.update()",
+    "Client-only, client/server replicated, and server-only deployment architectures",
+    "Virtual Server API for querying DuckDB, ClickHouse, Polars, and custom data sources",
+    "Apache Arrow native support for efficient columnar data interchange",
+    "ExprTK-based expression language for computed columns",
+    "Reactive Table joins with automatic recomputation on source changes",
+    "JupyterLab widget (PerspectiveWidget) for interactive notebook analytics"
+  ],
+  "publicApiSurface": [
+    "perspective.worker() — create a WebAssembly Web Worker client (browser)",
+    "perspective.websocket(url) — connect to a remote Perspective server",
+    "client.table(data, options) — create a Table from data",
+    "table.view(config) — create a View (query) on a Table",
+    "table.update(data) — stream new rows into a Table",
+    "table.remove(keys) — remove rows by index key",
+    "view.to_json() / to_arrow() / to_csv() — serialize query results",
+    "view.on_update(callback) — listen for data change events",
+    "client.join(left, right, on, options) — join two Tables reactively",
+    "<perspective-viewer>.load(table) — bind a Table to the UI component",
+    "<perspective-viewer>.restore(config) — apply saved viewer configuration",
+    "<perspective-viewer>.save() — serialize viewer UI state",
+    "PerspectiveWidget(data, **kwargs) — JupyterLab widget constructor (Python)",
+    "perspective.Table(data) — create a Table in Python",
+    "perspective.Server() — create a Perspective server instance",
+    "@perspective-dev/client — npm package for the data engine",
+    "@perspective-dev/viewer — npm package for the Web Component UI",
+    "@perspective-dev/viewer-d3fc — charting plugin (d3fc)",
+    "@perspective-dev/viewer-datagrid — high-performance datagrid plugin",
+    "@perspective-dev/react — React wrapper component",
+    "perspective-python — PyPI package for Python",
+    "perspective (crates.io) — Rust crate"
+  ]
+}
